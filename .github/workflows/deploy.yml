@@ -42,8 +42,20 @@ jobs:
       - name: 🔍 Lint
         run: npm run lint
 
+      - name: Test contact response handling
+        run: npm test
+
       - name: 🏗️ Build (static export)
-        run: npm run build
+        shell: bash
+        run: |
+          repository_name="${GITHUB_REPOSITORY#*/}"
+          base_path="/${repository_name}"
+          if [[ "${repository_name,,}" == "${GITHUB_REPOSITORY_OWNER,,}.github.io" ]]; then
+            base_path=""
+          fi
+          NEXT_PUBLIC_BASE_PATH="$base_path" \
+          NEXT_PUBLIC_SITE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io${base_path}" \
+          npm run build
 
       # Upload the `out/` folder as a Pages artifact (deploy job picks it up)
       - name: 📤 Upload Pages artifact

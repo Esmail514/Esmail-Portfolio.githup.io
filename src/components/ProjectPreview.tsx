@@ -1,0 +1,49 @@
+"use client";
+
+import { useRef, type ReactNode, type KeyboardEvent } from "react";
+
+export default function ProjectPreview({ id, title, children, locale }: { id: string; title: string; children: ReactNode; locale: "en" | "ar" }) {
+  const ar = locale === "ar";
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  function keepFocus(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.key !== "Tab") return;
+    const controls = event.currentTarget.querySelectorAll<HTMLElement>("button, a[href]");
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+
+  return (
+    <>
+      <button ref={trigger} type="button" className="button button-outline button-small" aria-label={`${ar ? "تفاصيل" : "Details"}: ${title}`} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+        {ar ? "التفاصيل" : "Details"} <span aria-hidden="true">+</span>
+      </button>
+      <dialog
+        ref={dialog}
+        className="project-dialog"
+        aria-labelledby={`preview-${id}`}
+        onClose={() => trigger.current?.focus({ preventScroll: true })}
+        onKeyDown={keepFocus}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        <div className="dialog-inner">
+          <header>
+            <h2 id={`preview-${id}`}>{title}</h2>
+            <button type="button" className="dialog-close" aria-label={ar ? "إغلاق تفاصيل المشروع" : "Close project details"} onClick={() => dialog.current?.close()} autoFocus>×</button>
+          </header>
+          {children}
+        </div>
+      </dialog>
+    </>
+  );
+}

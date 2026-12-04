@@ -1,54 +1,43 @@
-# 🌌 Esmail Ali | Full Stack Developer
+# Esmail Ali | Data Scientist & Software Developer
 
-Welcome to my personal portfolio! I am a passionate **Full Stack Developer** specializing in building modern web applications, mobile apps, and integrating smart IoT systems. I love solving complex technical challenges, optimization, and creating smooth, premium user interfaces.
+A bilingual English and Arabic portfolio for data science, data engineering, Flutter apps, web platforms, and IoT projects. Built with Next.js App Router, TypeScript, and Tailwind CSS. The fonts are bundled with the site.
 
----
+## Local development
 
-## 🚀 About Me
-- **Core Focus:** Full Stack Web Development, Mobile Applications, and IT Solutions.
-- **Philosophy:** Designing experiences that are both visually stunning and highly performant. 
-- **Tech Stack:**
-  - **Frontend:** React, Next.js, JavaScript, Tailwind CSS, Premium Vanilla CSS.
-  - **Backend & Database:** Laravel, PHP, Node.js, MySQL, SQL.
-  - **Mobile & IoT:** Flutter, Dart, C++, Arduino.
+Use Node.js 22 or later. The Node version files and CI use Node.js 22.
 
----
-
-## 🛠️ The Portfolio Project
-This is my modern, high-performance portfolio website built with the latest web standards:
-- **Framework:** [Next.js](https://nextjs.org/) (bootstrapped with `create-next-app`)
-- **Styling:** Premium dark space glassmorphic layout featuring a **shining electric cyan** secondary highlight.
-- **Interactions:** Dynamic scroll animations, custom interactive modals, live web previews, and smooth layouts.
-
----
-
-## 💻 Getting Started
-
-### 1. Installation
-Install the project dependencies:
 ```bash
-npm install
-```
-
-### 2. Development Server
-Run the local dev server:
-```bash
+npm ci
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-### 3. Build & Static Export
-To compile the project and generate a static export optimized for **GitHub Pages** or **Cloudflare Pages**:
+Open [the development site](http://localhost:3000). On Windows, `start_dev.bat` also starts the development server.
+
 ```bash
+npm run lint
+npm run typecheck
+npm test
 npm run build
+npm start
 ```
-The static HTML export will be generated inside the `out/` directory.
 
----
+The production build exports to `out/`. The local preview serves that folder at [127.0.0.1:3000](http://127.0.0.1:3000) by default. To use a different preview port, set `PORT`.
 
-## ☁️ Deployment (Cloudflare Workers / Pages / GitHub Pages)
-The project is configured for clean static export (`output: 'export'`):
-- **Build command:** `npm run build`
-- **Output directory:** `out`
-- **Cloudflare Workers / Pages:** Uses `wrangler.jsonc` configured with `assets: { directory: "./out" }` so `wrangler deploy` deploys static assets directly without needing OpenNext or server adapters.
+## Portfolio content
 
+Edit `src/lib/data.ts` for projects, skills, experience, and certificates. Use `issuerUrl` for a program or issuer and `credentialUrl` for the certificate holder’s personal verification page.
+
+The contact form uses [FormSubmit](https://formsubmit.co/ajax-documentation). It keeps the entered message if the submission fails, and the tests mock the provider. Live delivery requires a confirmed recipient in FormSubmit.
+
+## Static hosting
+
+- **GitHub Pages** uses the workflow in `.github/workflows/deploy.yml`. It sets `NEXT_PUBLIC_BASE_PATH` from the repository name and builds the static export.
+- **Cloudflare Workers or Pages** serves `out/`. The Worker configuration is in `wrangler.jsonc`.
+
+Leave `NEXT_PUBLIC_BASE_PATH` unset for a site hosted at the domain root. For an export hosted under a subpath, set it at build time and use the same value when previewing that export. Set `NEXT_PUBLIC_SITE_URL` to the full deployed homepage URL to generate canonical and social preview URLs.
+
+English is served at `/`; Arabic is served at `/ar/`. Both are static pages with localized metadata, page language, and text direction. Nunito and Tajawal are served locally through Fontsource.
+
+Project and experience content lives in `src/lib/data.ts`. Certificates and personal Coursera verification links live in `src/lib/certificates.ts`; the original PDFs and optimized certificate scans are in `public/certificates/`. The two LIU IT support copies for the same academic year share one card.
+
+The contact form submits to FormSubmit and forwards messages to `asasesmail514@gmail.com`. It includes the visitor's email as Reply-To, a honeypot, a 15-second timeout, and localized feedback. FormSubmit requires the recipient to activate the form using the confirmation email sent after its first submission. Delivery cannot be confirmed before that activation. No email credentials or API secrets are exposed in the website. The direct email link remains available if submission fails.

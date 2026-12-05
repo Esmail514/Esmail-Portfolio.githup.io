@@ -38,6 +38,8 @@ Leave `NEXT_PUBLIC_BASE_PATH` unset for a site hosted at the domain root. For an
 
 English is served at `/`; Arabic is served at `/ar/`. Both are static pages with localized metadata, page language, and text direction. Nunito and Tajawal are served locally through Fontsource.
 
+Scroll motion is limited to one-time project and experience entrances (320–380ms, 10–14px travel, a 60ms paired-card stagger on larger screens). `ScrollMotion` uses one IntersectionObserver, skips content already in view, and reveals focused or anchor-linked content immediately. No animation library or scroll event listener is required. Content stays visible without JavaScript, without IntersectionObserver, in print, and with reduced motion enabled. Supporting browsers also show a 2px CSS scroll-driven reading-progress line. Motion guidance: [emilkowalski-motion](https://github.com/nexu-io/open-design/tree/de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf/skills/emilkowalski-motion).
+
 Project and experience content lives in `src/lib/data.ts`. Certificates and personal Coursera verification links live in `src/lib/certificates.ts`; the original PDFs and optimized certificate scans are in `public/certificates/`. The two LIU IT support copies for the same academic year share one card.
 
 The contact form submits to FormSubmit and forwards messages to `asasesmail514@gmail.com`. It includes the visitor's email as Reply-To, a honeypot, a 15-second timeout, and localized feedback. FormSubmit requires the recipient to activate the form using the confirmation email sent after its first submission. Delivery cannot be confirmed before that activation. No email credentials or API secrets are exposed in the website. The direct email link remains available if submission fails.

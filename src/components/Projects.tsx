@@ -16,7 +16,7 @@ export default function Projects({ locale }: { locale: Locale }) {
       </header>
       <div className="project-grid">
         {projects.map((project, index) => (
-          <article key={project.id} className={index < 2 ? "project-card project-card-feature" : "project-card"}>
+          <article key={project.id} data-scroll-reveal="project" data-scroll-step={index % 2} className={index < 2 ? "project-card project-card-feature" : "project-card"}>
             <div className={`project-media project-media-${project.id}`}>
               <Image
                 src={assetPath(project.image)}

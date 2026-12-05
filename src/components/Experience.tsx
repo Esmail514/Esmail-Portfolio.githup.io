@@ -12,7 +12,7 @@ export default function Experience({ locale }: { locale: Locale }) {
         </header>
         <ol className="experience-list">
           {experiences.map((experience) => (
-            <li key={experience.id}>
+            <li key={experience.id} data-scroll-reveal="experience">
               <p className="eyebrow">{text(experience.period, locale)}</p>
               <h3>{text(experience.role, locale)}</h3>
               <p className="experience-company">{experience.companyUrl ? <a href={experience.companyUrl} target="_blank" rel="noreferrer"><bdi>{text(experience.company, locale)}</bdi> <span aria-hidden="true">↗</span></a> : text(experience.company, locale)}</p>

@@ -1,7 +1,6 @@
 import Image from "next/image";
 import { profile, text, type Locale } from "@/lib/data";
 import { assetPath } from "@/lib/utils";
-import Logo from "./Logo";
 
 export default function Hero({ locale }: { locale: Locale }) {
   const ar = locale === "ar";
@@ -24,7 +23,6 @@ export default function Hero({ locale }: { locale: Locale }) {
           <div className="portrait-frame">
             <Image src={assetPath(profile.avatar)} alt={ar ? "إسماعيل علي في يوم التخرّج" : "Esmail Ali on graduation day"} fill sizes="(min-width: 62rem) 330px, (min-width: 42rem) 31vw, 68vw" loading="eager" fetchPriority="high" />
           </div>
-          <div className="portrait-accent" aria-hidden="true"><Logo /></div>
         </div>
         <figcaption><span className="location-dot" aria-hidden="true" />{ar ? "أقيم في " : "Based in "}{text(profile.location, locale)}</figcaption>
       </figure>

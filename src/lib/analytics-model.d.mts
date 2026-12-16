@@ -1,0 +1,11 @@
+export const QUEUE_KEY: string;
+export const OPT_OUT_KEY: string;
+export const MAX_EVENTS: number;
+export const RETENTION_MS: number;
+export const EVENT_NAMES: Set<string>;
+export function safeSlug(value: unknown): string | undefined;
+export function campaign(search: string): Record<string, string>;
+export function referrerHost(value: string): string;
+export function analyticsEndpoint(value: string | undefined, origin: string): string | null;
+export function cleanProperties(input?: Record<string, unknown>): { target?: string; percent?: number; duration_ms?: number; value?: number };
+export function pruneQueue<T extends { id: string; name: string; at: number }>(events: T[], now?: number): T[];

@@ -23,7 +23,7 @@ export default function ProjectPreview({ id, title, children, locale }: { id: st
 
   return (
     <>
-      <button ref={trigger} type="button" className="button button-outline button-small" aria-label={`${ar ? "تفاصيل" : "Details"}: ${title}`} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+      <button ref={trigger} type="button" className="button button-outline button-small" data-analytics-event="project_open" data-analytics-target={id} aria-label={`${ar ? "تفاصيل" : "Details"}: ${title}`} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
         {ar ? "التفاصيل" : "Details"} <span aria-hidden="true">+</span>
       </button>
       <dialog

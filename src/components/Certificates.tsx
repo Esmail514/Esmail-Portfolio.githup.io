@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import type { CertificateView } from "@/lib/certificates";
 import { assetPath } from "@/lib/utils";
+import { trackEvent } from "@/lib/analytics";
 
 const filters = [
   ["all", "All", "الكل"],
@@ -30,7 +31,7 @@ export default function Certificates({ certificates, locale }: { certificates: C
         </div>
         <div className="filter-list" role="group" aria-label={ar ? "تصفية الشهادات" : "Filter certificates"}>
           {filters.map(([value, en, arabic]) => (
-            <button type="button" key={value} aria-pressed={filter === value} aria-controls="certificate-list" onClick={() => setFilter(value)}>{ar ? arabic : en}</button>
+            <button type="button" key={value} data-analytics-event="certificate_filter" data-analytics-target={value} aria-pressed={filter === value} aria-controls="certificate-list" onClick={() => setFilter(value)}>{ar ? arabic : en}</button>
           ))}
         </div>
       </header>
@@ -38,7 +39,7 @@ export default function Certificates({ certificates, locale }: { certificates: C
       <div className="certificate-grid" id="certificate-list">
         {visible.map((certificate) => (
           <article className="certificate" key={certificate.id}>
-            <a className="certificate-preview" href={assetPath(certificate.file)} target="_blank" rel="noreferrer" aria-label={`${ar ? "عرض الشهادة" : "View certificate"}: ${certificate.title}`}>
+            <a className="certificate-preview" data-analytics-event="certificate_open" data-analytics-target={certificate.id} href={assetPath(certificate.file)} target="_blank" rel="noreferrer" aria-label={`${ar ? "عرض الشهادة" : "View certificate"}: ${certificate.title}`}>
               <Image src={assetPath(certificate.preview)} alt="" width={600} height={425} sizes="(min-width: 62rem) 350px, (min-width: 42rem) 45vw, 90vw" />
             </a>
             <div className="certificate-meta"><span>{certificate.issuer}</span><span>{certificate.date}</span></div>
@@ -46,14 +47,14 @@ export default function Certificates({ certificates, locale }: { certificates: C
             <p>{certificate.description}</p>
             <ul className="tag-list">{certificate.skills.map((skill) => <li key={skill}><bdi>{skill}</bdi></li>)}</ul>
             <div className="certificate-actions">
-              <a className="text-link" href={assetPath(certificate.file)} target="_blank" rel="noreferrer">{ar ? "عرض الشهادة" : "View certificate"} <span aria-hidden="true">↗</span></a>
-              {certificate.credentialUrl && <a className="text-link" href={certificate.credentialUrl} target="_blank" rel="noreferrer">{ar ? "التحقق" : "Verify"} <span aria-hidden="true">↗</span></a>}
-              {certificate.additionalFile && <a className="text-link" href={assetPath(certificate.additionalFile)} target="_blank" rel="noreferrer">{ar ? "النسخة الأخرى" : "Other copy"} <span aria-hidden="true">↗</span></a>}
+              <a className="text-link" data-analytics-event="certificate_open" data-analytics-target={certificate.id} href={assetPath(certificate.file)} target="_blank" rel="noreferrer">{ar ? "عرض الشهادة" : "View certificate"} <span aria-hidden="true">↗</span></a>
+              {certificate.credentialUrl && <a className="text-link" data-analytics-event="certificate_verify" data-analytics-target={certificate.id} href={certificate.credentialUrl} target="_blank" rel="noreferrer">{ar ? "التحقق" : "Verify"} <span aria-hidden="true">↗</span></a>}
+              {certificate.additionalFile && <a className="text-link" data-analytics-event="certificate_open" data-analytics-target={certificate.id} href={assetPath(certificate.additionalFile)} target="_blank" rel="noreferrer">{ar ? "النسخة الأخرى" : "Other copy"} <span aria-hidden="true">↗</span></a>}
             </div>
           </article>
         ))}
       </div>
-      {filter === "all" && <button className="button button-outline certificates-toggle" type="button" aria-expanded={expanded} aria-controls="certificate-list" onClick={() => setExpanded(!expanded)}>{expanded ? (ar ? "عرض أقل" : "Show fewer") : (ar ? `عرض جميع الشهادات (${certificates.length})` : `View all certificates (${certificates.length})`)}</button>}
+      {filter === "all" && <button className="button button-outline certificates-toggle" type="button" aria-expanded={expanded} aria-controls="certificate-list" onClick={() => { trackEvent("certificates_expand", { target: expanded ? "collapse" : "expand" }); setExpanded(!expanded); }}>{expanded ? (ar ? "عرض أقل" : "Show fewer") : (ar ? `عرض جميع الشهادات (${certificates.length})` : `View all certificates (${certificates.length})`)}</button>}
     </section>
   );
 }

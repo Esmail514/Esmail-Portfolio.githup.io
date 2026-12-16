@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { sendContactMessage } from "@/lib/contact.mjs";
+import { trackEvent } from "@/lib/analytics";
 
 export default function ContactForm({ email, locale }: { email: string; locale: "en" | "ar" }) {
   const ar = locale === "ar";
@@ -35,10 +36,12 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
     setFeedback(null);
     try {
       await sendContactMessage(data, { signal: controller.signal, recipient: email, pageUrl: window.location.href });
+      trackEvent("contact_result", { target: "success" });
       form.reset();
       setFeedback({ type: "success", message: ar ? "شكرًا لتواصلك! تم إرسال رسالتك." : "Thanks for reaching out. Your message was sent." });
     } catch (error) {
       if (timedOut || !controller.signal.aborted) {
+        trackEvent("contact_result", { target: timedOut ? "timeout" : "error" });
         const needsActivation = error instanceof Error && "code" in error && error.code === "ACTIVATION_REQUIRED";
         const message = needsActivation
           ? (ar ? "النموذج بانتظار التفعيل. يمكنك مراسلتي مباشرة عبر البريد أدناه." : "This form is awaiting activation. Please email me directly using the link below.")

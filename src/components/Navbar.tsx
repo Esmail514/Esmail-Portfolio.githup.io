@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { navLinks, profile, text, type Locale } from "@/lib/data";
 import { assetPath } from "@/lib/utils";
 import Logo from "./Logo";
+import ThemeToggle from "./ThemeToggle";
 
 const mainLinks = navLinks.filter(({ href }) => href !== "#home" && href !== "#contact");
 
@@ -38,14 +39,14 @@ export default function Navbar({ locale }: { locale: Locale }) {
     <header className="site-header">
       <div className="shell header-inner">
         <a href="#home" className="brand" aria-label={ar ? "إسماعيل علي، الرئيسية" : `${profile.name}, home`} onClick={close}>
-          <Logo className="brand-mark" />
-          <span>{text(profile.displayName, locale)}</span>
+          <Logo />
         </a>
         <nav className="desktop-nav" aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"}>
           {mainLinks.map(({ href, label }) => <a key={href} href={href}>{text(label, locale)}</a>)}
           <a className="button button-outline button-small" href="#contact">{ar ? "تواصل معي" : "Get in touch"} <span aria-hidden="true">↗</span></a>
         </nav>
         <a className="language-switch" href={assetPath(ar ? "/" : "/ar/")} hrefLang={ar ? "en" : "ar"} lang={ar ? "en" : "ar"} aria-label={ar ? "Switch to English" : "التبديل إلى العربية"}>{ar ? "EN" : "العربية"}</a>
+        <ThemeToggle locale={locale} />
         <details className="mobile-menu" ref={menu} onKeyDown={(event) => {
           if (event.key === "Escape" && menu.current?.open) {
             event.preventDefault();

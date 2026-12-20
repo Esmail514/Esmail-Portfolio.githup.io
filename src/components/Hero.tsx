@@ -1,6 +1,5 @@
-import Image from "next/image";
+import ProtectedPortrait from "@/components/ProtectedPortrait";
 import { profile, text, type Locale } from "@/lib/data";
-import { assetPath } from "@/lib/utils";
 
 export default function Hero({ locale }: { locale: Locale }) {
   const ar = locale === "ar";
@@ -20,9 +19,10 @@ export default function Hero({ locale }: { locale: Locale }) {
       </div>
       <figure className="portrait">
         <div className="portrait-stage">
-          <div className="portrait-frame">
-            <Image src={assetPath(profile.avatar)} alt={ar ? "إسماعيل علي في يوم التخرّج" : "Esmail Ali on graduation day"} fill sizes="(min-width: 62rem) 330px, (min-width: 42rem) 31vw, 68vw" loading="eager" fetchPriority="high" />
-          </div>
+          <ProtectedPortrait
+            src={profile.avatar}
+            alt={ar ? "إسماعيل علي في يوم التخرّج" : "Esmail Ali on graduation day"}
+          />
         </div>
       </figure>
     </section>

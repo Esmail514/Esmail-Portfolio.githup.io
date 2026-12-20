@@ -224,6 +224,27 @@ export function createPortfolioServer({
       return;
     }
 
+    // Block cross-site hotlinking of the personal portrait image
+    if (routePath === '/imgs/Graduation.webp') {
+      const fetchSite = String(request.headers['sec-fetch-site'] || '').toLowerCase();
+      const referer = String(request.headers.referer || '');
+      let foreignReferer = false;
+      if (referer) {
+        try {
+          const refHost = new URL(referer).hostname;
+          const reqHost = String(request.headers.host || '').split(':')[0];
+          foreignReferer = Boolean(reqHost && refHost && refHost !== reqHost && refHost !== `www.${reqHost}`);
+        } catch {
+          foreignReferer = true;
+        }
+      }
+      if (fetchSite === 'cross-site' || foreignReferer) {
+        response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end('Forbidden');
+        return;
+      }
+    }
+
     // Static portfolio assets
     if (!['GET', 'HEAD'].includes(request.method || '')) {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end();

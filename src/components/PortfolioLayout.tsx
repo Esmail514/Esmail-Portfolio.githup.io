@@ -1,7 +1,5 @@
 import "@fontsource-variable/nunito/wght.css";
-import "@fontsource/tajawal/arabic-400.css";
-import "@fontsource/tajawal/arabic-500.css";
-import "@fontsource/tajawal/arabic-700.css";
+import "@fontsource-variable/baloo-bhaijaan-2/wght.css";
 import "@/app/globals.css";
 import Footer from "@/components/Footer";
 import Navbar from "@/components/Navbar";

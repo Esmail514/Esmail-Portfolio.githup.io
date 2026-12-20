@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { profile, type Locale } from "./data";
 import { assetPath, siteUrl } from "./utils";
 
-export const portfolioViewport: Viewport = { themeColor: "#fefffa", colorScheme: "light dark" };
+export const portfolioViewport: Viewport = { themeColor: "#f7f9f8", colorScheme: "light dark" };
 
 export function getMetadata(locale: Locale): Metadata {
   const ar = locale === "ar";

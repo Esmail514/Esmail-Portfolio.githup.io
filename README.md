@@ -46,7 +46,7 @@ Server environment variables (`/srv/apps/portfolio/shared/runtime.env`):
 
 Leave `NEXT_PUBLIC_BASE_PATH` unset for a site hosted at the domain root. For an export hosted under a subpath, set it at build time and use the same value when running the server. Set `NEXT_PUBLIC_SITE_URL` to the full deployed homepage URL to generate canonical and social preview URLs.
 
-English is served at `/`; Arabic is served at `/ar/`. Both are static pages with localized metadata, page language, and text direction. Nunito and Tajawal are served locally through Fontsource.
+English is served at `/`; Arabic is served at `/ar/`. Both are static pages with localized metadata, page language, and text direction. Nunito and Baloo Bhaijaan 2 are served locally through Fontsource.
 
 The `esmailx` bespoke wordmark pairs tight geometric typography with a custom negative-space vector `x` mark (matched in `src/app/icon.svg`). A header button switches between light and dark palettes, saves the choice in `localStorage` under `esmail-theme`, and uses the system preference until a choice is saved. A small inline initializer runs before the visible body content to prevent a theme flash when reloading or changing language. Supported browsers reveal the new theme from the switch with the View Transition API; older browsers use a short fade. Reduced motion switches immediately. Storage failures leave switching usable, and system dark mode also works without JavaScript.
 

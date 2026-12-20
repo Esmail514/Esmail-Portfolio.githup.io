@@ -42,6 +42,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# cloudflare
-.wrangler
-.dev.vars*
+# server analytics data
+/data/

@@ -10,7 +10,15 @@ function reportMetric(metric: { name: string; value: number }) {
 }
 
 export default function VisitorAnalytics({ locale }: { locale: "en" | "ar" }) {
-  useEffect(() => startAnalytics(locale, process.env.NEXT_PUBLIC_ANALYTICS_ENDPOINT), [locale]);
+  useEffect(
+    () =>
+      startAnalytics(
+        locale,
+        process.env.NEXT_PUBLIC_ANALYTICS_ENDPOINT,
+        process.env.NEXT_PUBLIC_BASE_PATH || ""
+      ),
+    [locale]
+  );
   useReportWebVitals(reportMetric);
   return null;
 }

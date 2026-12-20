@@ -24,7 +24,6 @@ export default function Hero({ locale }: { locale: Locale }) {
             <Image src={assetPath(profile.avatar)} alt={ar ? "إسماعيل علي في يوم التخرّج" : "Esmail Ali on graduation day"} fill sizes="(min-width: 62rem) 330px, (min-width: 42rem) 31vw, 68vw" loading="eager" fetchPriority="high" />
           </div>
         </div>
-        <figcaption><span className="location-dot" aria-hidden="true" />{ar ? "أقيم في " : "Based in "}{text(profile.location, locale)}</figcaption>
       </figure>
     </section>
   );

@@ -34,6 +34,17 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
 
     setSending(true);
     setFeedback(null);
+    // Fire-and-forget voluntary contact archive to the self-hosted server (zero latency impact).
+    if (!data._honey) {
+      const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
+      void fetch(`${basePath}/api/contact`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: data.name, email: data.email, message: data.message, locale, page_url: window.location.href }),
+        credentials: "same-origin",
+        keepalive: true,
+      }).catch(() => {});
+    }
     try {
       await sendContactMessage(data, { signal: controller.signal, recipient: email, pageUrl: window.location.href });
       trackEvent("contact_result", { target: "success" });

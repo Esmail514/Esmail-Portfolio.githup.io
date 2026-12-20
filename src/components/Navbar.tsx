@@ -38,7 +38,7 @@ export default function Navbar({ locale }: { locale: Locale }) {
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <a href="#home" className="brand" aria-label={ar ? "إسماعيل علي، الرئيسية" : `${profile.name}, home`} onClick={close}>
+        <a href="#home" className="brand" aria-label={ar ? "esmailx — إسماعيل علي، الرئيسية" : `esmailx — ${profile.name}, home`} onClick={close}>
           <Logo />
         </a>
         <nav className="desktop-nav" aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"}>

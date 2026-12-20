@@ -20,6 +20,7 @@
   --on-accent: #ffffff;
   --secondary: #e6b249;
   --on-secondary: var(--surface-deep);
+  --hero-arrow: #f2c15a;
   --project-jade: #1a7b4c;
   --project-blue: #3c82f5;
   --support-tint: #e6f0e9;
@@ -44,6 +45,7 @@
   --accent: #83d4b1;
   --accent-hover: #a1e4c5;
   --on-accent: #09271d;
+  --hero-arrow: var(--on-accent);
   --support-tint: #19382f;
   --profile-surface: #0e1e22;
   --experience-surface: #172024;
@@ -63,6 +65,7 @@
     --accent: #83d4b1;
     --accent-hover: #a1e4c5;
     --on-accent: #09271d;
+    --hero-arrow: var(--on-accent);
     --support-tint: #19382f;
     --profile-surface: #0e1e22;
     --experience-surface: #172024;
@@ -128,34 +131,19 @@ a { text-underline-offset: 0.24em; }
   @media (min-width: 42rem) {
     [data-scroll-reveal="project"][data-scroll-step="1"] { --reveal-delay: 60ms; }
   }
-  @supports (animation-timeline: scroll(root block)) {
-    .site-header::after {
-      content: "";
-      position: absolute;
-      inset-inline: 0;
-      bottom: -1px;
-      height: 2px;
-      background: var(--accent);
-      pointer-events: none;
-      transform: scaleX(0);
-      transform-origin: left;
-      animation: reading-progress linear both;
-      animation-timeline: scroll(root block);
-    }
-    html[dir="rtl"] .site-header::after { transform-origin: right; }
-  }
 }
-
-@keyframes reading-progress { to { transform: scaleX(1); } }
 
 @media print {
   [data-scroll-reveal] { opacity: 1 !important; transform: none !important; transition: none !important; }
-  .site-header::after { display: none; }
 }
 .header-inner { position: relative; min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.brand { display: inline-flex; align-items: center; gap: 0.65rem; font-weight: 750; white-space: nowrap; }
-.brand-wordmark { display: inline-block; color: var(--text); font-family: "Nunito Variable", sans-serif; font-size: 1.9rem; font-weight: 850; letter-spacing: -0.065em; line-height: 1; padding-bottom: 0.15rem; }
-.brand-wordmark > span { color: var(--accent); }
+.brand { display: inline-flex; align-items: center; gap: 0.65rem; font-weight: 750; white-space: nowrap; text-decoration: none; }
+.brand-wordmark { display: inline-flex; align-items: baseline; color: var(--text); font-family: "Nunito Variable", sans-serif; font-size: 1.9rem; font-weight: 850; letter-spacing: -0.055em; line-height: 1; padding-bottom: 0.12rem; }
+.brand-name { display: inline-block; }
+.brand-x { display: inline-block; height: 0.63em; width: auto; margin-inline-start: 0.025em; transform: translateY(0.038em); overflow: visible; flex-shrink: 0; }
+.brand-x-arm { fill: var(--text); transition: opacity 240ms var(--motion-ease); }
+.brand-x-slash { fill: var(--accent); transition: transform 260ms var(--motion-ease), fill 220ms ease; }
+.brand:hover .brand-x-slash, .brand:focus-visible .brand-x-slash { transform: translate(1.05px, -1.25px); fill: var(--accent-hover); }
 .theme-toggle { position: relative; flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--control-border); border-radius: 50%; background: var(--surface); color: var(--text); }
 .theme-toggle:hover { background: var(--support-tint); border-color: var(--accent); }
 .theme-toggle:disabled { cursor: default; }
@@ -218,7 +206,7 @@ html[data-theme="dark"] .theme-icon-sun { opacity: 1; transform: rotate(0) scale
 .button:hover { transform: translateY(-2px); }
 .button-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .button-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.hero .button-primary span { color: var(--secondary); }
+.hero .button-primary span { color: var(--hero-arrow); }
 .button-outline { border-color: var(--control-border); color: var(--text); }
 .button-outline:hover { background: var(--surface-raised); border-color: var(--accent); }
 .button-small { min-height: 44px; padding-inline: 0.9rem; }
@@ -282,8 +270,6 @@ html[data-theme="dark"] .theme-icon-sun { opacity: 1; transform: rotate(0) scale
   transform: rotate(-3deg);
 }
 .portrait-frame img { object-fit: cover; object-position: 50% 35%; }
-.portrait figcaption { margin-top: 0.75rem; display: flex; align-items: center; width: fit-content; gap: 0.55rem; padding: 0.34rem 0.65rem; border-radius: 6px; background: var(--support-tint); color: var(--accent); font-size: 0.85rem; font-weight: 600; }
-.location-dot { flex: 0 0 0.45rem; aspect-ratio: 1; border-radius: 50%; background: currentColor; }
 
 .section-heading { margin-bottom: clamp(1.5rem, 4vw, 2.7rem); }
 .section-heading-split { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 0.8rem 1.5rem; }
@@ -411,8 +397,6 @@ html[data-theme="dark"] .theme-icon-sun { opacity: 1; transform: rotate(0) scale
 .footer-inner { min-height: 5.2rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.15rem 1.2rem; padding-block: 0.8rem; font-size: 0.82rem; }
 .site-footer nav { display: flex; flex-wrap: wrap; column-gap: 1rem; }
 .site-footer a { display: inline-flex; align-items: center; min-height: 44px; }
-.analytics-preference { min-height: 44px; color: var(--muted); text-decoration: underline; text-underline-offset: 0.24em; text-align: start; }
-.analytics-preference:disabled { cursor: default; text-decoration: none; }
 
 @media (min-width: 42rem) {
   .shell { width: min(100% - 4rem, 72rem); }
@@ -459,4 +443,6 @@ html[lang="ar"] .eyebrow { line-height: 1.8; }
   .certificate-preview:hover img { transform: none; }
   [data-scroll-reveal] { opacity: 1; transform: none; transition: none; }
   .theme-icon { transition: none; }
+  .brand-x-arm, .brand-x-slash { transition: none; }
+  .brand:hover .brand-x-slash, .brand:focus-visible .brand-x-slash { transform: none; }
 }

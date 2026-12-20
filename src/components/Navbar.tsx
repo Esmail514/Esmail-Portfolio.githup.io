@@ -8,8 +8,15 @@ import ThemeToggle from "./ThemeToggle";
 
 const mainLinks = navLinks.filter(({ href }) => href !== "#home" && href !== "#contact");
 
-export default function Navbar({ locale }: { locale: Locale }) {
+export default function Navbar({
+  locale,
+  onSwitchLocale,
+}: {
+  locale: Locale;
+  onSwitchLocale?: (next: Locale) => void;
+}) {
   const ar = locale === "ar";
+  const nextLocale: Locale = ar ? "en" : "ar";
   const menu = useRef<HTMLDetailsElement>(null);
   const toggle = useRef<HTMLElement>(null);
 
@@ -45,7 +52,21 @@ export default function Navbar({ locale }: { locale: Locale }) {
           {mainLinks.map(({ href, label }) => <a key={href} href={href}>{text(label, locale)}</a>)}
           <a className="button button-outline button-small" href="#contact">{ar ? "تواصل معي" : "Get in touch"} <span aria-hidden="true">↗</span></a>
         </nav>
-        <a className="language-switch" href={assetPath(ar ? "/" : "/ar/")} hrefLang={ar ? "en" : "ar"} lang={ar ? "en" : "ar"} aria-label={ar ? "Switch to English" : "التبديل إلى العربية"}>{ar ? "EN" : "العربية"}</a>
+        <a
+          className="language-switch"
+          href={assetPath(ar ? "/" : "/ar/")}
+          hrefLang={nextLocale}
+          lang={nextLocale}
+          aria-label={ar ? "Switch to English" : "التبديل إلى العربية"}
+          onClick={(event) => {
+            if (!onSwitchLocale || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            close();
+            onSwitchLocale(nextLocale);
+          }}
+        >
+          {ar ? "EN" : "العربية"}
+        </a>
         <ThemeToggle locale={locale} />
         <details className="mobile-menu" ref={menu} onKeyDown={(event) => {
           if (event.key === "Escape" && menu.current?.open) {

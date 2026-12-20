@@ -122,13 +122,9 @@ a { text-underline-offset: 0.24em; }
   position: sticky;
   z-index: 10;
   top: 0;
-  background: color-mix(in srgb, var(--canvas) 95%, transparent);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--canvas) 96%, transparent);
+  backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--line);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [data-scroll-fade="on"] { will-change: opacity, transform; }
 }
 
 @media print {

@@ -24,6 +24,7 @@ const MAX_SHIFT_PX = 14;
 /**
  * Interactive scroll-linked reveal: content near the bottom edge of the viewport
  * fades softly and smoothly sharpens to full clarity as the user scrolls it upward.
+ * Uses IntersectionObserver to update only elements near the viewport (60fps on mobile).
  * The footer lives outside <main> and is always kept completely crisp.
  */
 export default function ScrollMotion() {
@@ -33,20 +34,52 @@ export default function ScrollMotion() {
 
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let targets: HTMLElement[] = [];
+    const active = new Set<HTMLElement>();
     let rafId = 0;
 
     function resetElement(element: HTMLElement) {
-      element.style.removeProperty("opacity");
-      element.style.removeProperty("transform");
-      delete element.dataset.scrollFade;
+      if (element.dataset.scrollFade === "on") {
+        element.style.removeProperty("opacity");
+        element.style.removeProperty("transform");
+        delete element.dataset.scrollFade;
+      }
     }
+
+    const io =
+      typeof IntersectionObserver === "function"
+        ? new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                const el = entry.target as HTMLElement;
+                if (entry.isIntersecting) {
+                  active.add(el);
+                } else {
+                  active.delete(el);
+                  resetElement(el);
+                }
+              }
+              schedule();
+            },
+            { rootMargin: "120px 0px 80px 0px", threshold: 0 }
+          )
+        : null;
 
     function collectTargets() {
       const next = Array.from(main!.querySelectorAll<HTMLElement>(SCROLL_FADE_SELECTOR)).filter(
         (el) => !el.closest("footer, dialog, #home")
       );
+      const nextSet = new Set(next);
       for (const old of targets) {
-        if (!next.includes(old)) resetElement(old);
+        if (!nextSet.has(old)) {
+          io?.unobserve(old);
+          active.delete(old);
+          resetElement(old);
+        }
+      }
+      if (io) {
+        for (const el of next) io.observe(el);
+      } else {
+        for (const el of next) active.add(el);
       }
       targets = next;
     }
@@ -66,14 +99,15 @@ export default function ScrollMotion() {
       const fadeEnd = vh * 0.68;
       const span = Math.max(1, fadeStart - fadeEnd);
 
-      for (const el of targets) {
+      const pool = io ? active : targets;
+      for (const el of pool) {
         if (atBottom || el.contains(document.activeElement)) {
           resetElement(el);
           continue;
         }
         const rect = el.getBoundingClientRect();
         if (rect.top <= fadeEnd || rect.bottom <= 0) {
-          if (el.dataset.scrollFade === "on") resetElement(el);
+          resetElement(el);
           continue;
         }
 
@@ -127,6 +161,7 @@ export default function ScrollMotion() {
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      io?.disconnect();
       mutationObserver?.disconnect();
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);

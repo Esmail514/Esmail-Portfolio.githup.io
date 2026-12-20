@@ -267,11 +267,14 @@ export function createPortfolioServer({
 
       const isHtml = asset.ext === '.html';
       const isImmutable = routePath.startsWith('/_next/static/');
+      const isMedia = routePath.startsWith('/imgs/') || routePath.startsWith('/certificates/') || routePath.startsWith('/fonts/');
       const cacheControl = isImmutable
         ? 'public, max-age=31536000, immutable'
         : isHtml
           ? 'public, max-age=0, must-revalidate'
-          : 'public, max-age=86400';
+          : isMedia
+            ? 'public, max-age=604800, stale-while-revalidate=86400'
+            : 'public, max-age=86400';
 
       const headers = {
         'Content-Type': asset.contentType,
@@ -318,7 +321,19 @@ export function createPortfolioServer({
     }
   });
 
-  return { server, analyticsStore };
+  async function warmup() {
+    for (const rel of ['index.html', 'ar/index.html', '404.html']) {
+      try {
+        const full = resolve(root, rel);
+        const info = await stat(full);
+        if (info.isFile()) await loadCachedAsset(full, info.mtimeMs);
+      } catch {
+        /* Optional warmup file. */
+      }
+    }
+  }
+
+  return { server, analyticsStore, warmup };
 }
 
 function isDirectEntry(metaUrl) {
@@ -343,7 +358,8 @@ if (isDirectEntry(import.meta.url)) {
     throw new Error('Run npm run build before npm start.');
   });
 
-  const { server } = createPortfolioServer({ root: DEFAULT_ROOT, basePath });
+  const { server, warmup } = createPortfolioServer({ root: DEFAULT_ROOT, basePath });
+  await warmup();
   server.listen(port, host, () => {
     console.log(`Portfolio server listening on http://${host}:${port}${basePath}/`);
   });

@@ -665,7 +665,8 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
     if (link) {
       if (link.classList.contains("language-switch")) {
-        record("language_switch", { target: locale === "ar" ? "en" : "ar", ...coords });
+        const targetLang = link.getAttribute("hreflang") === "ar" ? "ar" : "en";
+        record("language_switch", { target: targetLang, ...coords });
         return;
       }
       if (link.hash && link.origin === location.origin && sections.has(link.hash.slice(1))) {

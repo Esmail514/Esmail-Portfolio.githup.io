@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, type ReactNode, type KeyboardEvent } from "react";
+import { useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 
 export default function ProjectPreview({ id, title, children, locale }: { id: string; title: string; children: ReactNode; locale: "en" | "ar" }) {
   const ar = locale === "ar";
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [opened, setOpened] = useState(false);
 
   function keepFocus(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.key !== "Tab") return;
@@ -23,7 +24,19 @@ export default function ProjectPreview({ id, title, children, locale }: { id: st
 
   return (
     <>
-      <button ref={trigger} type="button" className="button button-outline button-small" data-analytics-event="project_open" data-analytics-target={id} aria-label={`${ar ? "تفاصيل" : "Details"}: ${title}`} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+      <button
+        ref={trigger}
+        type="button"
+        className="button button-outline button-small"
+        data-analytics-event="project_open"
+        data-analytics-target={id}
+        aria-label={`${ar ? "تفاصيل" : "Details"}: ${title}`}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setOpened(true);
+          dialog.current?.showModal();
+        }}
+      >
         {ar ? "التفاصيل" : "Details"} <span aria-hidden="true">+</span>
       </button>
       <dialog
@@ -41,7 +54,7 @@ export default function ProjectPreview({ id, title, children, locale }: { id: st
             <h2 id={`preview-${id}`}>{title}</h2>
             <button type="button" className="dialog-close" aria-label={ar ? "إغلاق تفاصيل المشروع" : "Close project details"} onClick={() => dialog.current?.close()} autoFocus>×</button>
           </header>
-          {children}
+          {opened ? children : null}
         </div>
       </dialog>
     </>

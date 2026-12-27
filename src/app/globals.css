@@ -297,6 +297,7 @@ html[data-theme="dark"] .theme-icon-sun { opacity: 1; transform: rotate(0) scale
 .project-media { position: relative; min-width: 0; aspect-ratio: 1.75; background: var(--surface-deep); border-bottom: 1px solid var(--line); }
 .project-media img { object-fit: contain; }
 .project-media-fastaqim { background: var(--surface-raised); }
+.project-media-englishapex { background: var(--surface-raised); }
 .project-media-fastaqim-quran-package { background: var(--package-surface); }
 .project-media-alwahbani { background: color-mix(in srgb, var(--c-emerald) 9%, var(--surface)); }
 .project-media-nu3eed { background: color-mix(in srgb, var(--c-gold) 12%, var(--surface)); }

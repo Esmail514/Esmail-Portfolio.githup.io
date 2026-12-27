@@ -689,6 +689,8 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
           "www.instagram.com": "instagram",
           "www.nexumind.com": "nexumind",
           "alwahbani.com": "alwahbani",
+          "englishapexintl.com": "englishapex",
+          "www.englishapexintl.com": "englishapex",
         };
         record(link.closest(".project-card, .project-dialog") ? "project_link" : "external_link", {
           target: known[link.hostname] ?? "external",

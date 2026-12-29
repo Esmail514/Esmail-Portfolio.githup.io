@@ -32,7 +32,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
   TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))")"
   cat >"$ENV_FILE" <<EOF
 NODE_ENV=production
-HOST=0.0.0.0
+HOST=127.0.0.1
 PORT=3050
 TRUST_PROXY=true
 GEOIP_ENABLED=true
@@ -79,9 +79,9 @@ check_health() {
   local attempts=20
   local i
   for ((i = 1; i <= attempts; i++)); do
-    if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 \
-      && curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 \
-      && curl -fsS "http://127.0.0.1:${PORT}/ar/" >/dev/null 2>&1; then
+    if curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 \
+      && curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 \
+      && curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/ar/" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.5
@@ -103,6 +103,23 @@ if ! check_health; then
 fi
 
 printf '%s\n' "$REVISION" >"$APP_ROOT/current-revision"
+
+# Keep ProjectOS db-sync worker files in sync with the deployed release
+DB_SYNC_DIR="$SHARED_DIR/db-sync"
+if [[ -d "$DB_SYNC_DIR" && -d "$TARGET_DIR/scripts/projectos" ]]; then
+  db_sync_changed=0
+  for script_name in client.mjs schema.mjs sync.mjs; do
+    src_file="$TARGET_DIR/scripts/projectos/$script_name"
+    dst_file="$DB_SYNC_DIR/$script_name"
+    if [[ -f "$src_file" ]] && ! cmp -s "$src_file" "$dst_file"; then
+      cp "$src_file" "$dst_file"
+      db_sync_changed=1
+    fi
+  done
+  if [[ "$db_sync_changed" -eq 1 ]] && systemctl --user is-active --quiet esmail-portfolio-db-sync.service; then
+    systemctl --user restart esmail-portfolio-db-sync.service || true
+  fi
+fi
 
 # Keep the 5 newest releases (never deleting current)
 CURRENT_NAME="$(basename "$(readlink -f "$CURRENT_LINK")")"

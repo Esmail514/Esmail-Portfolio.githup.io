@@ -62,8 +62,18 @@ export function campaign(search) {
   );
 }
 
-export function referrerHost(value) {
-  try { return new URL(value).hostname; } catch { return ''; }
+export function referrerHost(value, currentHost = '') {
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    if (!host) return '';
+    if (currentHost) {
+      const stripWww = h => h.toLowerCase().replace(/^www\./, '');
+      if (stripWww(host) === stripWww(currentHost)) return '';
+    }
+    return host;
+  } catch {
+    return '';
+  }
 }
 
 export function analyticsEndpoint(value, origin) {

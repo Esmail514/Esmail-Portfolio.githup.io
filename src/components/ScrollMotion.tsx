@@ -151,7 +151,7 @@ export default function ScrollMotion() {
     mutationObserver?.observe(certList!, { childList: true });
 
     collectTargets();
-    apply();
+    schedule();
 
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule, { passive: true });

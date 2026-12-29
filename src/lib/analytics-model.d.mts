@@ -8,7 +8,7 @@ export const EVENT_NAMES: Set<string>;
 export function safeSlug(value: unknown): string | undefined;
 export function safeShortText(value: unknown, maxLen?: number): string | undefined;
 export function campaign(search: string): Record<string, string>;
-export function referrerHost(value: string): string;
+export function referrerHost(value: string, currentHost?: string): string;
 export function analyticsEndpoint(value: string | undefined, origin: string): string | null;
 export function resolveAnalyticsEndpoint(configuredValue: string | undefined, origin: string, basePath?: string): string | null;
 export function cleanProperties(input?: Record<string, unknown>): {

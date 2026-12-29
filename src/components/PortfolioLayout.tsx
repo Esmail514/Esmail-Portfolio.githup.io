@@ -1,5 +1,4 @@
-import "@fontsource-variable/nunito/wght.css";
-import "@fontsource-variable/baloo-bhaijaan-2/wght.css";
+import "@/app/fonts.css";
 import "@/app/globals.css";
 import type { Locale } from "@/lib/data";
 import { themeInitScript } from "@/lib/theme";

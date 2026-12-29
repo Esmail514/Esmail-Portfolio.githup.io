@@ -220,7 +220,8 @@ const iso = (ms) => {
 };
 
 const isBotUserAgent = (ua) =>
-  typeof ua === 'string' && /bot|crawler|spider|headless|curl|wget|python-requests|scrapy/i.test(ua);
+  typeof ua === 'string' &&
+  /(?:^https?:\/\/|bot|crawler|spider|headless|phantomjs|puppeteer|playwright|selenium|curl|wget|python-requests|python-urllib|go-http-client|scrapy|sqlmap|nikto|nuclei|masscan|zgrab|wpscan|libwww-perl)/i.test(ua);
 
 /* ------------------------------------------------------------------ */
 /* Mappers                                                             */
@@ -250,7 +251,7 @@ export function mapEvent(record) {
     browser: str(event.browser, 32),
     os: str(event.os, 32),
     target: str(props.target, 64),
-    section: str(props.section ?? props.tag, 64),
+    section: str(props.section ?? (event.name === 'section_view' ? props.target : props.tag), 64),
     percent: num(props.percent),
     duration_ms: num(props.duration_ms),
     metric_value: num(props.value),

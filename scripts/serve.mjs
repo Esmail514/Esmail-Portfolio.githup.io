@@ -1,12 +1,20 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
-import { createAnalyticsStore } from './analytics-server.mjs';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { createAnalyticsStore, extractClientIp, isPrivateIp } from './analytics-server.mjs';
 import { buildAnalyticsReport } from './analytics-insights.mjs';
+import {
+  buildSecurityHeaders,
+  createSecurityGuard,
+  detectSecurityThreat,
+  evaluateHostAndHttps,
+  isSameOriginPost,
+  parseCanonicalHost,
+} from './security.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../out/', import.meta.url));
 const TYPES = {
@@ -30,6 +38,9 @@ const TYPES = {
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.txt', '.xml', '.svg']);
 const CLIENT_HINTS_HEADER =
   'Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version-List';
+const BROTLI_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 } };
+const GZIP_OPTIONS = { level: 9 };
+const BODY_READ_TIMEOUT_MS = 10_000;
 
 async function findFile(path) {
   for (const candidate of [path, `${path}.html`]) {
@@ -48,14 +59,28 @@ async function findFile(path) {
   return null;
 }
 
-function readJsonBody(request, maxBytes) {
+function readJsonBody(request, maxBytes, timeoutMs = BODY_READ_TIMEOUT_MS) {
   return new Promise((resolveBody, rejectBody) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
+
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+
+    const timer = setTimeout(() => {
+      done(rejectBody, Object.assign(new Error('Request timeout'), { status: 408 }));
+      request.destroy();
+    }, timeoutMs);
+
     request.on('data', chunk => {
       total += chunk.length;
       if (total > maxBytes) {
-        rejectBody(Object.assign(new Error('Payload too large'), { status: 413 }));
+        done(rejectBody, Object.assign(new Error('Payload too large'), { status: 413 }));
         request.destroy();
         return;
       }
@@ -64,12 +89,13 @@ function readJsonBody(request, maxBytes) {
     request.on('end', () => {
       try {
         const text = Buffer.concat(chunks).toString('utf8');
-        resolveBody({ data: text ? JSON.parse(text) : null, bytes: total });
+        done(resolveBody, { data: text ? JSON.parse(text) : null, bytes: total });
       } catch {
-        rejectBody(Object.assign(new Error('Invalid JSON'), { status: 400 }));
+        done(rejectBody, Object.assign(new Error('Invalid JSON'), { status: 400 }));
       }
     });
-    request.on('error', () => rejectBody(Object.assign(new Error('Stream error'), { status: 400 })));
+    request.on('error', () => done(rejectBody, Object.assign(new Error('Stream error'), { status: 400 })));
+    request.on('aborted', () => done(rejectBody, Object.assign(new Error('Request aborted'), { status: 400 })));
   });
 }
 
@@ -82,14 +108,29 @@ function checkBearerToken(authHeader, expectedToken) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function hasAllowedJsonContentType(request, allowTextPlain = false) {
+  const ct = String(request.headers['content-type'] || '').trim().toLowerCase();
+  if (!ct) return true;
+  if (ct.startsWith('application/json')) return true;
+  if (allowTextPlain && ct.startsWith('text/plain')) return true;
+  return false;
+}
+
 export function createPortfolioServer({
   root = DEFAULT_ROOT,
   basePath = process.env.NEXT_PUBLIC_BASE_PATH || '',
   adminToken = process.env.ANALYTICS_ADMIN_TOKEN || '',
+  canonicalHost = parseCanonicalHost(process.env.CANONICAL_HOST || process.env.NEXT_PUBLIC_SITE_URL || ''),
+  enforceHttps = process.env.ENFORCE_HTTPS !== 'false',
   analyticsStore = createAnalyticsStore(),
+  securityGuard = createSecurityGuard(),
 } = {}) {
   const normalizedBase = basePath.replace(/\/+$/, '');
+  const trustProxy = analyticsStore.trustProxy !== false;
   const assetCache = new Map();
+  const staticIndex = new Map();
+  let indexPopulated = false;
+  let preloadLinks = { en: '', ar: '' };
 
   async function loadCachedAsset(filePath, mtimeMs) {
     const cached = assetCache.get(filePath);
@@ -105,10 +146,10 @@ export function createPortfolioServer({
       contentType: TYPES[ext] || 'application/octet-stream',
       etag,
       raw,
-      br: compressible ? brotliCompressSync(raw) : null,
-      gzip: compressible ? gzipSync(raw) : null,
+      br: compressible ? brotliCompressSync(raw, BROTLI_OPTIONS) : null,
+      gzip: compressible ? gzipSync(raw, GZIP_OPTIONS) : null,
     };
-    if (assetCache.size > 300) assetCache.clear();
+    if (assetCache.size > 400) assetCache.clear();
     assetCache.set(filePath, entry);
     return entry;
   }
@@ -120,12 +161,21 @@ export function createPortfolioServer({
     return null;
   }
 
+  function buildPreloadHeader(locale) {
+    return locale === 'ar' ? preloadLinks.ar : preloadLinks.en;
+  }
+
   const server = createServer(async (request, response) => {
+    const clientIp = extractClientIp(request, trustProxy);
+    const privateIp = isPrivateIp(clientIp);
+    const rawUrl = request.url || '/';
+
     let urlObj;
     try {
-      urlObj = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      urlObj = new URL(rawUrl, `http://${request.headers.host || 'localhost'}`);
     } catch {
-      response.writeHead(400).end('Invalid request');
+      securityGuard.recordStrike(clientIp, 2, privateIp);
+      response.writeHead(400, { ...buildSecurityHeaders(), 'Cache-Control': 'no-store' }).end('Invalid request');
       return;
     }
 
@@ -133,45 +183,161 @@ export function createPortfolioServer({
     try {
       pathname = decodeURIComponent(urlObj.pathname);
     } catch {
-      response.writeHead(400).end('Invalid URL');
+      securityGuard.recordStrike(clientIp, 2, privateIp);
+      response.writeHead(400, { ...buildSecurityHeaders(), 'Cache-Control': 'no-store' }).end('Invalid URL');
       return;
     }
 
     const routePath = stripBasePath(pathname);
-    if (routePath === null) {
-      response.writeHead(404).end();
+
+    // Health endpoint for systemd / Docker / Nginx probes (fast path, never throttled for loopback)
+    if (routePath === '/api/health' && request.method === 'GET') {
+      const body = JSON.stringify({ ok: true });
+      response.writeHead(200, {
+        ...buildSecurityHeaders(),
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
+      });
+      response.end(body);
       return;
     }
 
-    // Health endpoint for systemd / Docker / Nginx probes
-    if (routePath === '/api/health' && request.method === 'GET') {
-      const body = JSON.stringify({ ok: true });
-      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      response.end(body);
+    // 1. Penalty box: immediately drop auto-banned scanner/attack IPs (0 disk I/O, 0 GeoIP)
+    if (!privateIp) {
+      const banState = securityGuard.checkBan(clientIp);
+      if (banState.banned) {
+        response.writeHead(429, {
+          ...buildSecurityHeaders(),
+          'Retry-After': String(banState.retryAfterSec),
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'Content-Length': '0',
+        });
+        response.end();
+        if (banState.shouldLog) {
+          analyticsStore.logSecurityEventAsync(request, urlObj, {
+            statusCode: 429,
+            responseBytes: 0,
+            reason: 'ip_temp_banned',
+          });
+        }
+        return;
+      }
+
+      // 2. General per-IP flood protection
+      const rateState = securityGuard.checkGeneralRate(clientIp, privateIp);
+      if (!rateState.allowed) {
+        response.writeHead(429, {
+          ...buildSecurityHeaders(),
+          'Retry-After': String(rateState.retryAfterSec),
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'Content-Length': '0',
+        });
+        response.end();
+        analyticsStore.logSecurityEventAsync(request, urlObj, {
+          statusCode: 429,
+          responseBytes: 0,
+          reason: 'rate_limit_exceeded',
+        });
+        return;
+      }
+    }
+
+    // 3. In-memory WAF: reject WordPress/.env/.git/PHP/traversal/hostile-UA probes with 0 disk syscalls
+    const threat = detectSecurityThreat(pathname, String(request.headers['user-agent'] || ''), rawUrl);
+    if (threat) {
+      securityGuard.recordStrike(clientIp, 2, privateIp);
+      response.writeHead(403, {
+        ...buildSecurityHeaders(),
+        'Cache-Control': 'public, max-age=3600',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'Content-Length': '0',
+      });
+      response.end();
+      analyticsStore.logSecurityEventAsync(request, urlObj, {
+        statusCode: 403,
+        responseBytes: 0,
+        reason: threat,
+      });
+      return;
+    }
+
+    // 4. Strict Host, non-standard port rejection, www -> apex & HTTP -> HTTPS enforcement
+    const hostPolicy = evaluateHostAndHttps(request, urlObj, { canonicalHost, trustProxy, enforceHttps });
+    if (hostPolicy.action === 'reject') {
+      securityGuard.recordStrike(clientIp, 2, privateIp);
+      response.writeHead(hostPolicy.status, {
+        ...buildSecurityHeaders(),
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'Content-Length': '0',
+      });
+      response.end();
+      analyticsStore.logSecurityEventAsync(request, urlObj, {
+        statusCode: hostPolicy.status,
+        responseBytes: 0,
+        reason: hostPolicy.reason,
+      });
+      return;
+    }
+    if (hostPolicy.action === 'redirect') {
+      response.writeHead(hostPolicy.status, {
+        ...buildSecurityHeaders({ isHttps: true }),
+        Location: hostPolicy.location,
+        'Cache-Control': 'public, max-age=86400',
+        'Content-Length': '0',
+      });
+      response.end();
+      return;
+    }
+
+    const isHttps = hostPolicy.isHttps;
+    const baseSecHeaders = buildSecurityHeaders({ isHttps });
+
+    if (routePath === null) {
+      response.writeHead(404, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'Content-Length': '0' }).end();
       return;
     }
 
     // Zero-latency analytics ingestion endpoint
     if (routePath === '/api/analytics') {
       if (request.method === 'OPTIONS') {
-        response.writeHead(204, { Allow: 'POST, OPTIONS' }).end();
+        response.writeHead(204, { ...baseSecHeaders, Allow: 'POST, OPTIONS', 'X-Robots-Tag': 'noindex, nofollow' }).end();
         return;
       }
       if (request.method !== 'POST') {
-        response.writeHead(405, { Allow: 'POST, OPTIONS' }).end();
+        response.writeHead(405, { ...baseSecHeaders, Allow: 'POST, OPTIONS', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      if (!isSameOriginPost(request, canonicalHost)) {
+        securityGuard.recordStrike(clientIp, 2, privateIp);
+        response.writeHead(403, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      if (!hasAllowedJsonContentType(request, true)) {
+        response.writeHead(415, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
         return;
       }
       try {
         const { data, bytes } = await readJsonBody(request, 64 * 1024);
         const result = analyticsStore.ingestBatchAsync(request, urlObj, data, bytes);
         response.writeHead(result.status, {
+          ...baseSecHeaders,
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
         });
         response.end(JSON.stringify({ accepted: result.accepted }));
       } catch (err) {
         const status = err?.status || 400;
-        response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.writeHead(status, {
+          ...baseSecHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        });
         response.end(JSON.stringify({ error: err?.message || 'Bad request' }));
       }
       return;
@@ -180,45 +346,80 @@ export function createPortfolioServer({
     // Voluntary contact form archive endpoint
     if (routePath === '/api/contact') {
       if (request.method !== 'POST') {
-        response.writeHead(405, { Allow: 'POST' }).end();
+        response.writeHead(405, { ...baseSecHeaders, Allow: 'POST', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      if (!isSameOriginPost(request, canonicalHost)) {
+        securityGuard.recordStrike(clientIp, 2, privateIp);
+        response.writeHead(403, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      if (!hasAllowedJsonContentType(request, false)) {
+        response.writeHead(415, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
         return;
       }
       try {
         const { data, bytes } = await readJsonBody(request, 16 * 1024);
         const result = analyticsStore.ingestContactAsync(request, urlObj, data, bytes);
         response.writeHead(result.status, {
+          ...baseSecHeaders,
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
         });
         response.end(JSON.stringify({ saved: result.saved }));
       } catch (err) {
         const status = err?.status || 400;
-        response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.writeHead(status, {
+          ...baseSecHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        });
         response.end(JSON.stringify({ error: err?.message || 'Bad request' }));
       }
       return;
     }
 
-    // Protected analytics + offline inference report endpoint
+    // Protected analytics + offline inference report endpoint (with brute-force lockout)
     if (routePath === '/api/analytics/report') {
       if (request.method !== 'GET') {
-        response.writeHead(405, { Allow: 'GET' }).end();
+        response.writeHead(405, { ...baseSecHeaders, Allow: 'GET', 'X-Robots-Tag': 'noindex, nofollow' }).end();
         return;
       }
       if (!adminToken) {
-        response.writeHead(404).end();
+        response.writeHead(404, { ...baseSecHeaders, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      const lockState = securityGuard.isAdminAuthLocked(clientIp);
+      if (lockState.locked) {
+        response.writeHead(429, {
+          ...baseSecHeaders,
+          'Retry-After': String(lockState.retryAfterSec),
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        }).end();
         return;
       }
       if (!checkBearerToken(request.headers.authorization, adminToken)) {
-        response.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+        securityGuard.recordAdminAuthFailure(clientIp);
+        response.writeHead(401, {
+          ...baseSecHeaders,
+          'WWW-Authenticate': 'Bearer',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        }).end();
         return;
       }
+      securityGuard.clearAdminAuthFailure(clientIp);
       const days = Math.min(365, Math.max(1, Number(urlObj.searchParams.get('days')) || 30));
       const report = await buildAnalyticsReport({ dataDir: analyticsStore.dataDir, days });
       const body = JSON.stringify(report);
       response.writeHead(200, {
+        ...baseSecHeaders,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
       });
       response.end(body);
       return;
@@ -231,15 +432,22 @@ export function createPortfolioServer({
       let foreignReferer = false;
       if (referer) {
         try {
-          const refHost = new URL(referer).hostname;
-          const reqHost = String(request.headers.host || '').split(':')[0];
-          foreignReferer = Boolean(reqHost && refHost && refHost !== reqHost && refHost !== `www.${reqHost}`);
+          const refHost = new URL(referer).hostname.toLowerCase();
+          const reqHost = String(request.headers.host || '').split(':')[0].toLowerCase();
+          const allowed = new Set(
+            [reqHost, `www.${reqHost}`, canonicalHost, canonicalHost ? `www.${canonicalHost}` : ''].filter(Boolean),
+          );
+          foreignReferer = Boolean(refHost && !allowed.has(refHost));
         } catch {
           foreignReferer = true;
         }
       }
       if (fetchSite === 'cross-site' || foreignReferer) {
-        response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.writeHead(403, {
+          ...baseSecHeaders,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
         response.end('Forbidden');
         return;
       }
@@ -247,7 +455,7 @@ export function createPortfolioServer({
 
     // Static portfolio assets
     if (!['GET', 'HEAD'].includes(request.method || '')) {
-      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      response.writeHead(405, { ...baseSecHeaders, Allow: 'GET, HEAD' }).end();
       return;
     }
 
@@ -255,39 +463,73 @@ export function createPortfolioServer({
       const targetPath = resolve(root, `.${routePath}`);
       const rel = relative(root, targetPath);
       if (rel.startsWith('..') || isAbsolute(rel) || routePath.includes('\0')) {
-        response.writeHead(400).end();
+        securityGuard.recordStrike(clientIp, 2, privateIp);
+        response.writeHead(400, { ...baseSecHeaders, 'Cache-Control': 'no-store' }).end();
         return;
       }
 
-      const found = await findFile(targetPath);
-      const fallbackPath = resolve(root, '404.html');
-      const resolved = found || { path: fallbackPath, mtimeMs: (await stat(fallbackPath)).mtimeMs };
-      const statusCode = found ? 200 : 404;
-      const asset = await loadCachedAsset(resolved.path, resolved.mtimeMs);
+      // Fast O(1) lookup from pre-warmed static index (0 disk syscalls on production traffic)
+      let found = staticIndex.get(routePath) || null;
+      if (!found && !indexPopulated) {
+        found = await findFile(targetPath);
+      }
+      if (!found && indexPopulated && routePath.length > 1 && routePath.endsWith('/')) {
+        found = staticIndex.get(routePath.slice(0, -1)) || null;
+      }
 
+      let resolved = found;
+      let statusCode = 200;
+      if (!resolved) {
+        statusCode = 404;
+        securityGuard.recordStrike(clientIp, 1, privateIp);
+        resolved = staticIndex.get('/404.html') || {
+          path: resolve(root, '404.html'),
+          mtimeMs: (await stat(resolve(root, '404.html'))).mtimeMs,
+        };
+      }
+
+      const asset = await loadCachedAsset(resolved.path, resolved.mtimeMs);
       const isHtml = asset.ext === '.html';
       const isImmutable = routePath.startsWith('/_next/static/');
-      const isMedia = routePath.startsWith('/imgs/') || routePath.startsWith('/certificates/') || routePath.startsWith('/fonts/');
-      const cacheControl = isImmutable
-        ? 'public, max-age=31536000, immutable'
-        : isHtml
-          ? 'public, max-age=0, must-revalidate'
-          : isMedia
-            ? 'public, max-age=604800, stale-while-revalidate=86400'
-            : 'public, max-age=86400';
+      const isMedia =
+        routePath.startsWith('/imgs/') ||
+        routePath.startsWith('/certificates/') ||
+        routePath === '/favicon.ico' ||
+        routePath === '/icon.svg';
+      const isMeta =
+        routePath === '/robots.txt' ||
+        routePath === '/sitemap.xml' ||
+        routePath.startsWith('/.well-known/');
+
+      const cacheControl =
+        statusCode === 404
+          ? 'no-store'
+          : isImmutable
+            ? 'public, max-age=31536000, immutable'
+            : isHtml
+              ? 'public, max-age=60, stale-while-revalidate=86400'
+              : isMedia
+                ? 'public, max-age=604800, stale-while-revalidate=86400'
+                : isMeta
+                  ? 'public, max-age=3600, stale-while-revalidate=86400'
+                  : 'public, max-age=86400';
 
       const headers = {
+        ...buildSecurityHeaders({ isHttps, isHtml }),
         'Content-Type': asset.contentType,
         'Cache-Control': cacheControl,
         ETag: asset.etag,
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'strict-origin-when-cross-origin',
-        'X-Frame-Options': 'SAMEORIGIN',
       };
 
-      if (isHtml) {
+      if (statusCode === 404) {
+        headers['X-Robots-Tag'] = 'noindex, nofollow';
+      } else if (isHtml) {
+        headers['CDN-Cache-Control'] = 'public, max-age=300, stale-while-revalidate=86400';
+        headers['Cloudflare-CDN-Cache-Control'] = 'public, max-age=300, stale-while-revalidate=86400';
         headers['Accept-CH'] = CLIENT_HINTS_HEADER;
         headers.Vary = 'Accept-Encoding';
+        const linkHeader = buildPreloadHeader(routePath.startsWith('/ar') ? 'ar' : 'en');
+        if (linkHeader) headers.Link = linkHeader;
       }
 
       if (statusCode === 200 && request.headers['if-none-match'] === asset.etag) {
@@ -317,23 +559,75 @@ export function createPortfolioServer({
         analyticsStore.logPageRequestAsync(request, urlObj, { statusCode, responseBytes: body.length });
       }
     } catch {
-      response.writeHead(400).end('Invalid request');
+      response.writeHead(400, { ...baseSecHeaders, 'Cache-Control': 'no-store' }).end('Invalid request');
     }
   });
 
+  // Harden HTTP timeouts & align keep-alive with Cloudflare Tunnel connection pooling
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
+  server.requestTimeout = 20_000;
+  server.maxHeadersCount = 64;
+
   async function warmup() {
-    for (const rel of ['index.html', 'ar/index.html', '404.html']) {
+    staticIndex.clear();
+    let enFontUrl = '';
+    let arFontUrl = '';
+    let hasPortrait = false;
+
+    async function walk(dir, prefix = '') {
+      let entries;
       try {
-        const full = resolve(root, rel);
-        const info = await stat(full);
-        if (info.isFile()) await loadCachedAsset(full, info.mtimeMs);
+        entries = await readdir(dir, { withFileTypes: true });
       } catch {
-        /* Optional warmup file. */
+        return;
+      }
+      for (const entry of entries) {
+        if (staticIndex.size > 1000) return;
+        const full = join(dir, entry.name);
+        const relPath = `${prefix}/${entry.name}`;
+        if (entry.isDirectory()) {
+          await walk(full, relPath);
+        } else if (entry.isFile()) {
+          const info = await stat(full);
+          const meta = { path: full, mtimeMs: info.mtimeMs };
+          staticIndex.set(relPath, meta);
+          if (entry.name === 'index.html') {
+            const dirRoute = prefix ? `${prefix}/` : '/';
+            staticIndex.set(dirRoute, meta);
+            if (prefix) staticIndex.set(prefix, meta);
+          } else if (entry.name.endsWith('.html')) {
+            staticIndex.set(relPath.slice(0, -5), meta);
+          }
+          if (relPath === '/imgs/Graduation.webp') hasPortrait = true;
+          if (!enFontUrl && /^\/_next\/static\/media\/nunito-latin-wght-normal\.[^/]+\.woff2$/.test(relPath)) {
+            enFontUrl = relPath;
+          }
+          if (!arFontUrl && /^\/_next\/static\/media\/baloo-bhaijaan-2-arabic-wght-normal\.[^/]+\.woff2$/.test(relPath)) {
+            arFontUrl = relPath;
+          }
+          // Pre-load & pre-compress text/HTML/CSS/JS/SVG/XML/TXT assets into RAM
+          const ext = extname(full);
+          if (COMPRESSIBLE.has(ext) && info.size <= 512 * 1024) {
+            await loadCachedAsset(full, info.mtimeMs);
+          }
+        }
       }
     }
+
+    await walk(root);
+    indexPopulated = staticIndex.size > 0;
+
+    const makeLink = (fontUrl) => {
+      const parts = [];
+      if (hasPortrait) parts.push(`<${normalizedBase}/imgs/Graduation.webp>; rel=preload; as=image; fetchpriority=high`);
+      if (fontUrl) parts.push(`<${normalizedBase}${fontUrl}>; rel=preload; as=font; type=font/woff2; crossorigin`);
+      return parts.join(', ');
+    };
+    preloadLinks = { en: makeLink(enFontUrl), ar: makeLink(arFontUrl) };
   }
 
-  return { server, analyticsStore, warmup };
+  return { server, analyticsStore, securityGuard, warmup };
 }
 
 function isDirectEntry(metaUrl) {
@@ -348,7 +642,7 @@ function isDirectEntry(metaUrl) {
 // Direct CLI execution: `npm start`
 if (isDirectEntry(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
-  const host = process.env.HOST || '0.0.0.0';
+  const host = process.env.HOST || '127.0.0.1';
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
 
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

@@ -458,7 +458,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     };
     if (name === "page_view") {
       event.acquisition = {
-        referrer_host: referrerHost(document.referrer),
+        referrer_host: referrerHost(document.referrer, location.hostname),
         campaign: campaign(location.search),
       };
     }

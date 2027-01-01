@@ -2,7 +2,6 @@ import "@/app/fonts.css";
 import "@/app/globals.css";
 import type { Locale } from "@/lib/data";
 import { themeInitScript } from "@/lib/theme";
-import VisitorAnalytics from "@/components/VisitorAnalytics";
 
 export default function PortfolioLayout({ children, locale }: Readonly<{ children: React.ReactNode; locale: Locale }>) {
   return (
@@ -10,7 +9,6 @@ export default function PortfolioLayout({ children, locale }: Readonly<{ childre
       <body>
         <script id="theme-init" dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         {children}
-        <VisitorAnalytics locale={locale} />
       </body>
     </html>
   );

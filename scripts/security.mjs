@@ -22,8 +22,179 @@ const ADMIN_DEV_PROBE_RE =
 const HOSTILE_UA_RE =
   /^(?:https?:\/\/)|(?:\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|acunetix|nessus|openvas|dirbuster|gobuster|ffuf|feroxbuster|wfuzz|hydra|medusa|havij|netsparker|appscan|burpsuite|jorgee|morfeus|paros|pmafind|zmeu|libwww-perl)\b)/i;
 
-const BASE_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://formsubmit.co; form-action 'self' https://formsubmit.co; base-uri 'self'; object-src 'none'; frame-ancestors 'none'";
+const DEFAULT_TRUSTED_PROXIES = new Set(['127.0.0.1', '::1']);
+const VALID_PROXY_MODES = new Set(['auto', 'cloudflare', 'nginx', 'none']);
+
+function canonicalizeIpv6(raw) {
+  try {
+    const parsed = new URL(`http://[${raw}]/`).hostname.toLowerCase();
+    const bare = parsed.replace(/^\[|\]$/g, '');
+    // Canonicalize IPv4-mapped IPv6 (e.g. ::ffff:7f00:1 or ::FFFF:127.0.0.1) to dotted IPv4
+    const mappedHex = bare.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+    const mappedDotted = bare.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mappedDotted && isIP(mappedDotted[1]) === 4) {
+      return mappedDotted[1];
+    }
+    return isIP(bare) ? bare : '';
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeIp(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let ip = raw.trim();
+  const bracketed = ip.match(/^\[([^\]]+)\](?::\d{1,5})?$/);
+  if (bracketed) ip = bracketed[1];
+  // Strip IPv4 port if present (e.g. "203.0.113.10:54321")
+  if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(ip)) ip = ip.split(':')[0];
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    if (isIP(tail) === 4) return tail;
+  }
+  const kind = isIP(ip);
+  if (kind === 4) return ip;
+  if (kind === 6) return canonicalizeIpv6(ip);
+  return '';
+}
+
+export function ipVersion(ip) {
+  const normalized = normalizeIp(ip);
+  const kind = isIP(normalized);
+  return kind === 4 ? 'IPv4' : kind === 6 ? 'IPv6' : 'unknown';
+}
+
+export function isPrivateIp(rawIp) {
+  const ip = normalizeIp(rawIp);
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::') return true;
+  if (ip.includes(':')) {
+    const firstGroup = ip.split(':')[0];
+    const g0 = firstGroup ? Number.parseInt(firstGroup, 16) : 0;
+    // fc00::/7 (ULA) and fe80::/10 (link-local: fe80..febf)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    return false;
+  }
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(Number.isNaN)) return true;
+  const [a, b] = parts;
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+export function parseTrustedProxyIps(raw) {
+  if (!raw) return DEFAULT_TRUSTED_PROXIES;
+  const items = Array.isArray(raw) ? raw : String(raw).split(',');
+  const set = new Set();
+  for (const item of items) {
+    const ip = normalizeIp(String(item));
+    if (ip) set.add(ip);
+  }
+  return set.size > 0 ? set : DEFAULT_TRUSTED_PROXIES;
+}
+
+export function resolveProxyMode(raw = process.env.PROXY_MODE) {
+  const mode = String(raw || 'auto').trim().toLowerCase();
+  return VALID_PROXY_MODES.has(mode) ? mode : 'auto';
+}
+
+export function isTrustedProxyRemote(remoteAddress, trustedProxyIps = DEFAULT_TRUSTED_PROXIES) {
+  const remoteIp = normalizeIp(remoteAddress);
+  if (!remoteIp) return false;
+  if (trustedProxyIps instanceof Set) return trustedProxyIps.has(remoteIp);
+  return parseTrustedProxyIps(trustedProxyIps).has(remoteIp);
+}
+
+function normalizeProxyOptions(optionsOrTrustProxy) {
+  if (typeof optionsOrTrustProxy === 'boolean') {
+    return {
+      trustProxy: optionsOrTrustProxy,
+      proxyMode: resolveProxyMode(),
+      trustedProxyIps: DEFAULT_TRUSTED_PROXIES,
+    };
+  }
+  const opts = optionsOrTrustProxy || {};
+  return {
+    trustProxy: opts.trustProxy !== false,
+    proxyMode: resolveProxyMode(opts.proxyMode),
+    trustedProxyIps: opts.trustedProxyIps ? parseTrustedProxyIps(opts.trustedProxyIps) : DEFAULT_TRUSTED_PROXIES,
+  };
+}
+
+function hasForwardedIpHeaders(headers = {}) {
+  return Boolean(
+    (typeof headers['cf-connecting-ip'] === 'string' && headers['cf-connecting-ip'].trim()) ||
+      (typeof headers['x-forwarded-for'] === 'string' && headers['x-forwarded-for'].trim()) ||
+      (typeof headers['x-real-ip'] === 'string' && headers['x-real-ip'].trim()) ||
+      (typeof headers.forwarded === 'string' && headers.forwarded.trim()),
+  );
+}
+
+function pickRightmostUntrustedIp(candidates, trustedProxyIps) {
+  let rightmostValid = '';
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const ip = normalizeIp(candidates[i]);
+    if (!ip) continue;
+    if (!rightmostValid) rightmostValid = ip;
+    if (!trustedProxyIps.has(ip) && !isPrivateIp(ip)) return ip;
+  }
+  return rightmostValid;
+}
+
+export function extractClientIp(request, optionsOrTrustProxy = true) {
+  const remoteIp = normalizeIp(request?.socket?.remoteAddress ?? '');
+  const { trustProxy, proxyMode, trustedProxyIps } = normalizeProxyOptions(optionsOrTrustProxy);
+  if (!trustProxy || proxyMode === 'none' || !isTrustedProxyRemote(remoteIp, trustedProxyIps)) {
+    return remoteIp;
+  }
+  const headers = request?.headers || {};
+
+  if (proxyMode === 'cloudflare' || proxyMode === 'auto') {
+    const cfIp = normalizeIp(String(headers['cf-connecting-ip'] ?? ''));
+    if (cfIp) return cfIp;
+    if (proxyMode === 'cloudflare') return remoteIp;
+  }
+
+  if (proxyMode === 'nginx' || proxyMode === 'auto') {
+    const xReal = normalizeIp(String(headers['x-real-ip'] ?? ''));
+    if (xReal) return xReal;
+    const xff = headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const picked = pickRightmostUntrustedIp(xff.split(','), trustedProxyIps);
+      if (picked) return picked;
+    }
+    const forwarded = headers.forwarded;
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      const matches = [...forwarded.matchAll(/for=(?:"?\[?([^;\],"]+)\]?"?)/gi)].map((m) => m[1]);
+      const picked = pickRightmostUntrustedIp(matches, trustedProxyIps);
+      if (picked) return picked;
+    }
+  }
+
+  return remoteIp;
+}
+
+export function isLocalHealthCheck(request, clientIp) {
+  if (request?.headers?.['x-health-check'] !== '1') return false;
+  const remoteIp = normalizeIp(request?.socket?.remoteAddress ?? '');
+  if (remoteIp !== '127.0.0.1' && remoteIp !== '::1') return false;
+  if (hasForwardedIpHeaders(request?.headers)) return false;
+  return isPrivateIp(clientIp ?? remoteIp);
+}
 
 export function parseCanonicalHost(raw) {
   if (!raw || typeof raw !== 'string') return '';
@@ -73,20 +244,26 @@ export function parseHostHeader(hostHeader) {
   return { hostname, port, valid: true };
 }
 
-export function detectForwardedScheme(request, trustProxy = true) {
-  if (request.socket?.encrypted) return 'https';
-  if (!trustProxy) return 'http';
+export function detectForwardedScheme(request, optionsOrTrustProxy = true) {
+  if (request?.socket?.encrypted) return 'https';
+  const { trustProxy, proxyMode, trustedProxyIps } = normalizeProxyOptions(optionsOrTrustProxy);
+  if (!trustProxy || proxyMode === 'none' || !isTrustedProxyRemote(request?.socket?.remoteAddress, trustedProxyIps)) {
+    return 'http';
+  }
   const headers = request.headers || {};
 
-  const cfVisitor = headers['cf-visitor'];
-  if (typeof cfVisitor === 'string' && cfVisitor.includes('scheme')) {
-    try {
-      const parsed = JSON.parse(cfVisitor);
-      if (parsed?.scheme === 'https' || parsed?.scheme === 'http') return parsed.scheme;
-    } catch {
-      const match = cfVisitor.match(/"scheme"\s*:\s*"(https?)"/i);
-      if (match) return match[1].toLowerCase();
+  if (proxyMode === 'cloudflare' || proxyMode === 'auto') {
+    const cfVisitor = headers['cf-visitor'];
+    if (typeof cfVisitor === 'string' && cfVisitor.includes('scheme')) {
+      try {
+        const parsed = JSON.parse(cfVisitor);
+        if (parsed?.scheme === 'https' || parsed?.scheme === 'http') return parsed.scheme;
+      } catch {
+        const match = cfVisitor.match(/"scheme"\s*:\s*"(https?)"/i);
+        if (match) return match[1].toLowerCase();
+      }
     }
+    if (proxyMode === 'cloudflare') return '';
   }
 
   const xfp = headers['x-forwarded-proto'];
@@ -98,8 +275,8 @@ export function detectForwardedScheme(request, trustProxy = true) {
   return '';
 }
 
-export function isRequestHttps(request, trustProxy = true) {
-  return detectForwardedScheme(request, trustProxy) === 'https';
+export function isRequestHttps(request, optionsOrTrustProxy = true) {
+  return detectForwardedScheme(request, optionsOrTrustProxy) === 'https';
 }
 
 export function detectSecurityThreat(pathname, userAgent = '', rawUrl = '') {
@@ -123,15 +300,27 @@ export function sanitizeRedirectTarget(pathname, search = '') {
   return `${cleanPath}${cleanSearch}`;
 }
 
-export function evaluateHostAndHttps(request, urlObj, { canonicalHost = '', trustProxy = true, enforceHttps = true } = {}) {
+export function evaluateHostAndHttps(
+  request,
+  urlObj,
+  { canonicalHost = '', trustProxy = true, proxyMode, trustedProxyIps, enforceHttps = true, clientIp } = {},
+) {
+  const proxyOpts = { trustProxy, proxyMode, trustedProxyIps };
   const parsedHost = parseHostHeader(request.headers?.host);
   if (!parsedHost.valid && canonicalHost) {
     return { action: 'reject', status: 421, reason: 'invalid_host' };
   }
 
-  const loopback = isLoopbackHost(parsedHost.hostname);
+  const resolvedClientIp = clientIp !== undefined ? normalizeIp(clientIp) : extractClientIp(request, proxyOpts);
+  const remoteIp = normalizeIp(request.socket?.remoteAddress ?? '');
+  const isActuallyLocal =
+    Boolean(remoteIp) &&
+    isPrivateIp(remoteIp) &&
+    (!resolvedClientIp || isPrivateIp(resolvedClientIp));
+  const loopback = isLoopbackHost(parsedHost.hostname) && isActuallyLocal;
+
   if (!canonicalHost || loopback) {
-    return { action: 'allow', isHttps: isRequestHttps(request, trustProxy) };
+    return { action: 'allow', isHttps: isRequestHttps(request, proxyOpts) };
   }
 
   // Reject non-standard ports (e.g. :8080, :8443, :2096, :2082) immediately
@@ -145,7 +334,7 @@ export function evaluateHostAndHttps(request, urlObj, { canonicalHost = '', trus
     return { action: 'reject', status: 421, reason: 'unknown_host' };
   }
 
-  const forwardedScheme = detectForwardedScheme(request, trustProxy);
+  const forwardedScheme = detectForwardedScheme(request, proxyOpts);
   const isHttps = forwardedScheme === 'https';
   const needsHttpsRedirect = enforceHttps && forwardedScheme === 'http';
   const needsCanonicalRedirect = allowedWww;
@@ -167,10 +356,15 @@ export function evaluateHostAndHttps(request, urlObj, { canonicalHost = '', trus
   return { action: 'allow', isHttps };
 }
 
-export function isSameOriginPost(request, canonicalHost = '') {
+function normalizedOriginPort(url) {
+  if (url.port) return url.port;
+  return url.protocol === 'https:' ? '443' : url.protocol === 'http:' ? '80' : '';
+}
+
+export function isSameOriginPost(request, canonicalHost = '', { isHttps = false } = {}) {
   const headers = request.headers || {};
   const fetchSite = String(headers['sec-fetch-site'] || '').trim().toLowerCase();
-  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'same-site' && fetchSite !== 'none') {
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     return false;
   }
 
@@ -178,10 +372,28 @@ export function isSameOriginPost(request, canonicalHost = '') {
   if (typeof origin === 'string' && origin.trim()) {
     if (origin.trim() === 'null') return false;
     try {
-      const originHost = new URL(origin).hostname.toLowerCase();
-      const reqHost = parseHostHeader(headers.host).hostname;
-      if (originHost === reqHost) return true;
-      if (canonicalHost && (originHost === canonicalHost || originHost === `www.${canonicalHost}`)) return true;
+      const originUrl = new URL(origin);
+      if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') return false;
+      if (isHttps && originUrl.protocol !== 'https:') return false;
+
+      const originHost = originUrl.hostname.toLowerCase();
+      const originPort = normalizedOriginPort(originUrl);
+      const parsedHost = parseHostHeader(headers.host);
+      if (parsedHost.valid) {
+        const expectedPort = parsedHost.port || (isHttps ? '443' : originUrl.protocol === 'https:' ? '443' : '80');
+        const expectedScheme = isHttps ? 'https:' : originUrl.protocol;
+        if (originUrl.protocol === expectedScheme && originHost === parsedHost.hostname && originPort === expectedPort) {
+          return true;
+        }
+      }
+      if (
+        canonicalHost &&
+        originUrl.protocol === 'https:' &&
+        originPort === '443' &&
+        (originHost === canonicalHost || originHost === `www.${canonicalHost}`)
+      ) {
+        return true;
+      }
       return false;
     } catch {
       return false;
@@ -191,7 +403,7 @@ export function isSameOriginPost(request, canonicalHost = '') {
   return true;
 }
 
-export function buildSecurityHeaders({ isHttps = false, isHtml = false } = {}) {
+export function buildSecurityHeaders({ isHttps = false, isHtml = false, scriptHashes, styleHashes } = {}) {
   const headers = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
@@ -206,7 +418,18 @@ export function buildSecurityHeaders({ isHttps = false, isHtml = false } = {}) {
   }
 
   if (isHtml) {
-    headers['Content-Security-Policy'] = isHttps ? `${BASE_CSP}; upgrade-insecure-requests` : BASE_CSP;
+    const validScriptHashes = Array.isArray(scriptHashes)
+      ? scriptHashes.filter((h) => /^'sha256-[A-Za-z0-9+/=]+'$/.test(h))
+      : [];
+    const validStyleHashes = Array.isArray(styleHashes)
+      ? styleHashes.filter((h) => /^'sha256-[A-Za-z0-9+/=]+'$/.test(h))
+      : [];
+    const scriptSrc = validScriptHashes.length ? `'self' ${validScriptHashes.join(' ')}` : "'self'";
+    const styleSrc = validStyleHashes.length ? `'self' ${validStyleHashes.join(' ')}` : "'self'";
+    const csp =
+      `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; style-src-elem ${styleSrc}; style-src-attr 'unsafe-inline'; ` +
+      "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://formsubmit.co; form-action 'self' https://formsubmit.co; base-uri 'self'; object-src 'none'; frame-ancestors 'none'";
+    headers['Content-Security-Policy'] = isHttps ? `${csp}; upgrade-insecure-requests` : csp;
   }
 
   return headers;

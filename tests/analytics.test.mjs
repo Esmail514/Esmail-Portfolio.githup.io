@@ -10,6 +10,7 @@ import {
   referrerHost,
   resolveAnalyticsEndpoint,
   RETENTION_MS,
+  safeMultilineText,
 } from '../src/lib/analytics-model.mjs';
 
 test('accepts only defined event properties and drops message contents and identifiers', () => {
@@ -95,4 +96,11 @@ test('bounded queue expires old entries and rejects invalid event names', () => 
   );
   assert.equal(pruneQueue(Array.from({ length: 500 }, (_, i) => make(i)), now).length, MAX_EVENTS);
   assert.deepEqual(pruneQueue({}), []);
+});
+
+test('safeMultilineText preserves newlines and tabs while stripping unsafe control characters', () => {
+  assert.equal(
+    safeMultilineText('Hello Esmail,\r\n\tI want to hire you.\rThanks!\u0000\u0007', 200),
+    'Hello Esmail,\n\tI want to hire you.\nThanks!'
+  );
 });

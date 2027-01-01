@@ -20,6 +20,19 @@ import { mapContact, mapEvent, mapRequest, mergeSession, mergeVisitor } from './
 const FILE_PATTERN = /^(events|requests|contacts)-\d{4}-\d{2}-\d{2}\.ndjson$/;
 const BATCH_SIZE = 100;
 const MAX_LINES_PER_CHUNK = 500;
+const MAX_ID_CACHE_PER_TABLE = 10_000;
+const MAX_CACHED_SESSIONS = 5_000;
+const MAX_CACHED_VISITORS = 5_000;
+
+function setBounded(map, key, value, maxSize) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
 
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
@@ -144,9 +157,11 @@ async function findRecordId(table, keyColumn, keyValue) {
 async function upsertRecord(table, keyColumn, keyValue, values) {
   const cache = idCacheFor(table);
   let recordId = cache.get(keyValue);
-  if (!recordId) {
+  if (recordId) {
+    setBounded(cache, keyValue, recordId, MAX_ID_CACHE_PER_TABLE);
+  } else {
     recordId = await findRecordId(table, keyColumn, keyValue);
-    if (recordId) cache.set(keyValue, recordId);
+    if (recordId) setBounded(cache, keyValue, recordId, MAX_ID_CACHE_PER_TABLE);
   }
   if (recordId) {
     try {
@@ -164,14 +179,14 @@ async function upsertRecord(table, keyColumn, keyValue, values) {
   try {
     const result = await client.insertRows(table, [values]);
     const created = result.data;
-    if (created?.id) cache.set(keyValue, created.id);
+    if (created?.id) setBounded(cache, keyValue, created.id, MAX_ID_CACHE_PER_TABLE);
     return 'created';
   } catch (error) {
     if (error instanceof ProjectOsError && error.status === 409) {
       // Another writer created it in the meantime: look it up and patch.
       const existing = await findRecordId(table, keyColumn, keyValue);
       if (existing) {
-        cache.set(keyValue, existing);
+        setBounded(cache, keyValue, existing, MAX_ID_CACHE_PER_TABLE);
         await client.updateRecord(table, existing, values);
         return 'updated';
       }
@@ -249,8 +264,8 @@ async function preloadRecent(table, keyColumn, map, maxRecords = 2000) {
       void createdAt;
       void updatedAt;
       void _meta;
-      map.set(key, values);
-      cache.set(key, id);
+      setBounded(map, key, values, maxRecords);
+      setBounded(cache, key, id, MAX_ID_CACHE_PER_TABLE);
       loaded += 1;
     }
     offset += data.length;
@@ -298,15 +313,21 @@ async function processChunk(fileName, kind, rawLines) {
       const event = record.event;
       if (event?.session_id) {
         const key = event.session_id;
-        if (!sessionSnapshots.has(key)) sessionSnapshots.set(key, sessions.get(key));
+        if (!sessionSnapshots.has(key)) {
+          const existing = sessions.get(key);
+          sessionSnapshots.set(key, existing === undefined ? undefined : structuredClone(existing));
+        }
         const merged = mergeSession(sessions.get(key), record);
-        if (merged) sessions.set(key, merged);
+        if (merged) setBounded(sessions, key, merged, MAX_CACHED_SESSIONS);
       }
       if (event?.visitor_id) {
         const key = event.visitor_id;
-        if (!visitorSnapshots.has(key)) visitorSnapshots.set(key, visitors.get(key));
+        if (!visitorSnapshots.has(key)) {
+          const existing = visitors.get(key);
+          visitorSnapshots.set(key, existing === undefined ? undefined : structuredClone(existing));
+        }
         const merged = mergeVisitor(visitors.get(key), record);
-        if (merged) visitors.set(key, merged);
+        if (merged) setBounded(visitors, key, merged, MAX_CACHED_VISITORS);
       }
     } else if (kind === 'requests') {
       const row = mapRequest(record);
@@ -364,11 +385,11 @@ async function processChunk(fileName, kind, rawLines) {
     // Roll back in-memory aggregates so a retry does not double count.
     for (const [key, snapshot] of sessionSnapshots) {
       if (snapshot === undefined) sessions.delete(key);
-      else sessions.set(key, snapshot);
+      else setBounded(sessions, key, snapshot, MAX_CACHED_SESSIONS);
     }
     for (const [key, snapshot] of visitorSnapshots) {
       if (snapshot === undefined) visitors.delete(key);
-      else visitors.set(key, snapshot);
+      else setBounded(visitors, key, snapshot, MAX_CACHED_VISITORS);
     }
     throw error;
   }

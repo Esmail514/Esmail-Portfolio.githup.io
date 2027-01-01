@@ -22,9 +22,10 @@ test('extracts HTTP headers, Client Hints, Fetch metadata, TLS, and never logs r
   const req = {
     method: 'POST',
     httpVersion: '2.0',
-    socket: { remoteAddress: '203.0.113.10', encrypted: false },
+    socket: { remoteAddress: '127.0.0.1', encrypted: false },
     headers: {
       host: 'esmail.dev',
+      'x-forwarded-for': '203.0.113.10',
       'user-agent': 'Mozilla/5.0 Chrome/130.0',
       'accept-language': 'ar,en-US;q=0.9',
       'accept-encoding': 'gzip, br',
@@ -70,7 +71,9 @@ test('self-hosted server ingests analytics non-blockingly with GeoIP enrichment,
   await writeFile(join(staticDir, '404.html'), '<!doctype html><html><body>Not found</body></html>', 'utf8');
 
   let geoFetches = 0;
-  const mockFetch = async () => {
+  const fetchedUrls = [];
+  const mockFetch = async (url) => {
+    fetchedUrls.push(String(url));
     geoFetches += 1;
     return {
       ok: true,
@@ -90,6 +93,11 @@ test('self-hosted server ingests analytics non-blockingly with GeoIP enrichment,
   };
 
   const store = createAnalyticsStore({ dataDir, geoIpEnabled: true, fetchImpl: mockFetch });
+  // X-Geo-* headers must be ignored by default (trustGeoHeaders defaults to false)
+  const spoofGeo = await store.lookupGeoIp('198.51.100.201', { 'x-geo-country': 'SpoofedLand', 'x-geo-proxy': 'false' }, '127.0.0.1');
+  assert.notEqual(spoofGeo.country, 'SpoofedLand');
+  assert.ok(fetchedUrls.every(u => u.startsWith('https://')));
+  geoFetches = 0;
   const { server } = createPortfolioServer({
     root: staticDir,
     adminToken: 'test-admin-secret',
@@ -212,7 +220,20 @@ test('self-hosted server ingests analytics non-blockingly with GeoIP enrichment,
     assert.equal(report.inferred_insights.hiring_or_recruiter_intent_sessions, 1);
     assert.equal(report.inferred_insights.high_technical_profile_sessions, 1);
 
-    // Direct module invocation matches HTTP report
+  // Check plaintext HTTP GeoIP fallback is gone even when HTTPS lookup fails
+  const failUrls = [];
+  const failStore = createAnalyticsStore({
+    dataDir,
+    geoIpEnabled: true,
+    geoApiTemplate: 'http://insecure.example/{ip}',
+    fetchImpl: async (url) => {
+      failUrls.push(String(url));
+      return { ok: false, json: async () => ({}) };
+    },
+  });
+  await failStore.lookupGeoIp('198.51.100.202', {}, '127.0.0.1');
+  assert.ok(failUrls.every(u => u.startsWith('https://')));
+  assert.equal(failUrls.some(u => u.includes('ip-api.com')), false);
     const cliReport = await buildAnalyticsReport({ dataDir, days: 7 });
     assert.equal(cliReport.overview.page_views, 1);
   } finally {

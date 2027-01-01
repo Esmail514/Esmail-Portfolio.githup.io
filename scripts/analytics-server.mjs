@@ -1,12 +1,32 @@
 import { appendFile, mkdir } from 'node:fs/promises';
-import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
-import { EVENT_NAMES, cleanProfile, cleanProperties, safeShortText, VISITOR_COOKIE } from '../src/lib/analytics-model.mjs';
-import { detectForwardedScheme } from './security.mjs';
+import {
+  EVENT_NAMES,
+  cleanProfile,
+  cleanProperties,
+  safeMultilineText,
+  safeShortText,
+  VISITOR_COOKIE,
+} from '../src/lib/analytics-model.mjs';
+import {
+  detectForwardedScheme,
+  extractClientIp,
+  ipVersion,
+  isLocalHealthCheck,
+  isLoopbackHost,
+  isPrivateIp,
+  isTrustedProxyRemote,
+  normalizeIp,
+  parseTrustedProxyIps,
+  resolveProxyMode,
+} from './security.mjs';
+
+export { extractClientIp, ipVersion, isPrivateIp, normalizeIp };
 
 const GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const GEO_CACHE_MAX = 5000;
 const DEDUPE_MAX = 10_000;
+const RATE_BUCKETS_MAX = 10_000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_ANALYTICS = 120;
 const CONTACT_RATE_WINDOW_MS = 10 * 60_000;
@@ -19,62 +39,24 @@ const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9
 const VPN_DATACENTER_PATTERN =
   /vpn|proxy|tor|mullvad|nordvpn|expressvpn|surfshark|proton|cloudflare|digitalocean|hetzner|ovh|linode|vultr|amazon|aws|google cloud|google llc|azure|microsoft|oracle cloud|contabo|scaleway|m247|tencent|ucloud|alibaba|aliyun|datacenter|hosting|leaseweb|choopa|kamatera|ionos|datacamp|cdn77/i;
 
-export function normalizeIp(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  let ip = raw.trim().replace(/^\[|\]$/g, '');
-  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
-  // Strip IPv4 port if present (e.g. "203.0.113.10:54321")
-  if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(ip)) ip = ip.split(':')[0];
-  return isIP(ip) ? ip : '';
-}
-
-export function ipVersion(ip) {
-  const kind = isIP(ip);
-  return kind === 4 ? 'IPv4' : kind === 6 ? 'IPv6' : 'unknown';
-}
-
-export function isPrivateIp(ip) {
-  if (!ip) return true;
-  if (ip === '::1' || ip === '::') return true;
-  if (ip.includes(':')) {
-    const lower = ip.toLowerCase();
-    return lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:');
+function setBounded(map, key, value, maxSize) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
   }
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(Number.isNaN)) return true;
-  const [a, b] = parts;
-  return (
-    a === 10 ||
-    a === 127 ||
-    a === 0 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
+  map.set(key, value);
 }
 
-export function extractClientIp(request, trustProxy = true) {
-  if (trustProxy) {
-    const cfIp = normalizeIp(String(request.headers['cf-connecting-ip'] ?? ''));
-    if (cfIp) return cfIp;
-    const xff = request.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) {
-      for (const candidate of xff.split(',')) {
-        const ip = normalizeIp(candidate);
-        if (ip) return ip;
-      }
-    }
-    const xReal = normalizeIp(String(request.headers['x-real-ip'] ?? ''));
-    if (xReal) return xReal;
-    const forwarded = request.headers.forwarded;
-    if (typeof forwarded === 'string') {
-      const match = forwarded.match(/for=(?:"?\[?([^;\],"]+)\]?"?)/i);
-      const ip = normalizeIp(match?.[1] ?? '');
-      if (ip) return ip;
-    }
+function isSafeGeoUrl(urlTemplate) {
+  try {
+    const parsed = new URL(urlTemplate.replace('{ip}', '198.51.100.1'));
+    if (parsed.protocol === 'https:') return true;
+    return parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
   }
-  return normalizeIp(request.socket?.remoteAddress ?? '');
 }
 
 export function parseCookies(cookieHeader) {
@@ -112,13 +94,18 @@ function headerStr(headers, name, maxLen = 256) {
   return safeShortText(value, maxLen);
 }
 
-export function extractRequestMeta(request, urlObj, { trustProxy = true, requestBytes = 0, responseBytes = 0, requestCount = 1 } = {}) {
+export function extractRequestMeta(
+  request,
+  urlObj,
+  { trustProxy = true, proxyMode, trustedProxyIps, requestBytes = 0, responseBytes = 0, requestCount = 1 } = {},
+) {
   const h = request.headers || {};
+  const proxyOpts = { trustProxy, proxyMode, trustedProxyIps };
   const cookies = parseCookies(h.cookie);
   const vidCookie = safeShortText(cookies[VISITOR_COOKIE], 64);
-  const ip = extractClientIp(request, trustProxy);
+  const ip = extractClientIp(request, proxyOpts);
   const socketTls = Boolean(request.socket?.encrypted);
-  const forwardedScheme = detectForwardedScheme(request, trustProxy);
+  const forwardedScheme = detectForwardedScheme(request, proxyOpts);
   const encrypted = socketTls || forwardedScheme === 'https';
   const tlsCipher = socketTls && typeof request.socket.getCipher === 'function' ? request.socket.getCipher() : null;
   const tlsProtocol =
@@ -288,11 +275,17 @@ function dateStamp(now = new Date()) {
 export function createAnalyticsStore({
   dataDir = process.env.ANALYTICS_DATA_DIR || resolve(process.cwd(), 'data', 'analytics'),
   trustProxy = process.env.TRUST_PROXY !== 'false',
+  proxyMode = resolveProxyMode(process.env.PROXY_MODE),
+  trustedProxyIps = process.env.TRUSTED_PROXY_IPS || '',
+  trustGeoHeaders = process.env.TRUST_GEO_HEADERS === 'true',
   geoIpEnabled = process.env.GEOIP_ENABLED !== 'false',
   geoApiTemplate = process.env.GEOIP_API_URL || '',
   logPrivateRequests = process.env.LOG_PRIVATE_REQUESTS === 'true',
   fetchImpl = fetch,
 } = {}) {
+  const parsedTrustedProxies = parseTrustedProxyIps(trustedProxyIps);
+  const proxyOpts = { trustProxy, proxyMode, trustedProxyIps: parsedTrustedProxies };
+  const safeGeoTemplate = geoApiTemplate && isSafeGeoUrl(geoApiTemplate) ? geoApiTemplate : '';
   const geoCache = new Map();
   const geoInFlight = new Map();
   const seenEventIds = new Set();
@@ -300,6 +293,18 @@ export function createAnalyticsStore({
   const ipFrequency = new Map();
   let dirReady = false;
   let writeChain = Promise.resolve();
+
+  function canTrustGeoHeaders(remoteAddress) {
+    return Boolean(trustGeoHeaders && trustProxy && proxyMode !== 'none' && isTrustedProxyRemote(remoteAddress, parsedTrustedProxies));
+  }
+
+  function canTrustCloudflareGeo(remoteAddress) {
+    return Boolean(
+      trustProxy &&
+        (proxyMode === 'cloudflare' || proxyMode === 'auto') &&
+        isTrustedProxyRemote(remoteAddress, parsedTrustedProxies),
+    );
+  }
 
   async function ensureDir() {
     if (dirReady) return;
@@ -325,8 +330,12 @@ export function createAnalyticsStore({
     const now = Date.now();
     const entry = rateBuckets.get(bucketKey);
     if (!entry || now - entry.start > windowMs) {
-      if (rateBuckets.size > 10_000) rateBuckets.clear();
-      rateBuckets.set(bucketKey, { start: now, count: 1 });
+      if (rateBuckets.size >= RATE_BUCKETS_MAX) {
+        for (const [k, v] of rateBuckets) {
+          if (now - v.start > v.windowMs) rateBuckets.delete(k);
+        }
+      }
+      setBounded(rateBuckets, bucketKey, { start: now, count: 1, windowMs }, RATE_BUCKETS_MAX);
       return true;
     }
     entry.count += 1;
@@ -338,11 +347,7 @@ export function createAnalyticsStore({
     const now = Date.now();
     const entry = ipFrequency.get(ip);
     if (!entry || now - entry.start > IP_FREQ_WINDOW_MS) {
-      if (ipFrequency.size >= IP_FREQ_MAX_ENTRIES) {
-        const oldestKey = ipFrequency.keys().next().value;
-        if (oldestKey) ipFrequency.delete(oldestKey);
-      }
-      ipFrequency.set(ip, { start: now, count: 1 });
+      setBounded(ipFrequency, ip, { start: now, count: 1 }, IP_FREQ_MAX_ENTRIES);
       return 1;
     }
     entry.count += 1;
@@ -359,23 +364,30 @@ export function createAnalyticsStore({
     return true;
   }
 
-  function fastGeoOnly(ip, headers = {}) {
+  function fastGeoOnly(ip, headers = {}, remoteAddress = '') {
     if (!ip || isPrivateIp(ip)) return { scope: 'private' };
-    const fromProxy = geoFromProxyHeaders(headers);
-    if (fromProxy) return fromProxy;
+    if (canTrustGeoHeaders(remoteAddress)) {
+      const fromProxy = geoFromProxyHeaders(headers);
+      if (fromProxy) return fromProxy;
+    }
     const cached = geoCache.get(ip);
     if (cached && Date.now() - cached.at < GEO_CACHE_TTL_MS) return cached.value;
-    const fromCf = geoFromCloudflareHeaders(headers);
-    if (fromCf) return fromCf;
+    if (canTrustCloudflareGeo(remoteAddress)) {
+      const fromCf = geoFromCloudflareHeaders(headers);
+      if (fromCf) return fromCf;
+    }
     return { scope: 'public', lookup: 'skipped' };
   }
 
-  async function lookupGeoIp(ip, headers = {}) {
+  async function lookupGeoIp(ip, headers = {}, remoteAddress = '') {
     if (!ip || isPrivateIp(ip)) return { scope: 'private' };
 
-    const fromProxy = geoFromProxyHeaders(headers);
-    if (fromProxy) return fromProxy;
-    if (!geoIpEnabled) return geoFromCloudflareHeaders(headers) || { scope: 'public', lookup: 'disabled' };
+    if (canTrustGeoHeaders(remoteAddress)) {
+      const fromProxy = geoFromProxyHeaders(headers);
+      if (fromProxy) return fromProxy;
+    }
+    const cfGeo = canTrustCloudflareGeo(remoteAddress) ? geoFromCloudflareHeaders(headers) : null;
+    if (!geoIpEnabled) return cfGeo || { scope: 'public', lookup: 'disabled' };
 
     const cached = geoCache.get(ip);
     if (cached && Date.now() - cached.at < GEO_CACHE_TTL_MS) {
@@ -383,15 +395,9 @@ export function createAnalyticsStore({
     }
     if (geoInFlight.has(ip)) return geoInFlight.get(ip);
 
-    const providers = geoApiTemplate
-      ? [{ name: 'custom', url: geoApiTemplate.replace('{ip}', encodeURIComponent(ip)) }]
-      : [
-          { name: 'ipwho.is', url: `https://ipwho.is/${encodeURIComponent(ip)}` },
-          {
-            name: 'ip-api',
-            url: `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,lat,lon,timezone,isp,org,as,mobile,proxy,hosting`,
-          },
-        ];
+    const providers = safeGeoTemplate
+      ? [{ name: 'custom', url: safeGeoTemplate.replace('{ip}', encodeURIComponent(ip)) }]
+      : [{ name: 'ipwho.is', url: `https://ipwho.is/${encodeURIComponent(ip)}` }];
 
     const promise = (async () => {
       for (const provider of providers) {
@@ -406,11 +412,7 @@ export function createAnalyticsStore({
           const json = await res.json();
           const normalized = normalizeGeoPayload(json, provider.name);
           if (normalized) {
-            if (geoCache.size >= GEO_CACHE_MAX) {
-              const oldestKey = geoCache.keys().next().value;
-              if (oldestKey) geoCache.delete(oldestKey);
-            }
-            geoCache.set(ip, { at: Date.now(), value: normalized });
+            setBounded(geoCache, ip, { at: Date.now(), value: normalized }, GEO_CACHE_MAX);
             return normalized;
           }
         } catch {
@@ -419,8 +421,8 @@ export function createAnalyticsStore({
           clearTimeout(timeout);
         }
       }
-      const fallback = geoFromCloudflareHeaders(headers) || { scope: 'public', lookup: 'unavailable' };
-      geoCache.set(ip, { at: Date.now() - GEO_CACHE_TTL_MS + 5 * 60_000, value: fallback });
+      const fallback = cfGeo || { scope: 'public', lookup: 'unavailable' };
+      setBounded(geoCache, ip, { at: Date.now() - GEO_CACHE_TTL_MS + 5 * 60_000, value: fallback }, GEO_CACHE_MAX);
       return fallback;
     })().finally(() => {
       geoInFlight.delete(ip);
@@ -478,7 +480,7 @@ export function createAnalyticsStore({
   }
 
   function ingestBatchAsync(request, urlObj, payload, requestBytes) {
-    const ip = extractClientIp(request, trustProxy);
+    const ip = extractClientIp(request, proxyOpts);
     if (!checkRateLimit(`analytics:${ip}`, RATE_MAX_ANALYTICS)) {
       return { status: 429, accepted: 0 };
     }
@@ -493,7 +495,7 @@ export function createAnalyticsStore({
 
     const requestCount = trackIpRequest(ip);
     const requestMeta = extractRequestMeta(request, urlObj, {
-      trustProxy,
+      ...proxyOpts,
       requestBytes,
       responseBytes: 0,
       requestCount,
@@ -501,7 +503,7 @@ export function createAnalyticsStore({
 
     if (events.length > 0) {
       // Completely asynchronous enrichment & disk persistence: caller already gets 202 immediately!
-      void lookupGeoIp(ip, request.headers).then(geo => {
+      void lookupGeoIp(ip, request.headers, request.socket?.remoteAddress).then(geo => {
         for (const event of events) {
           void appendLine('events', {
             schema_version: 2,
@@ -516,13 +518,13 @@ export function createAnalyticsStore({
   }
 
   function logPageRequestAsync(request, urlObj, { statusCode, responseBytes }) {
-    if (request.headers?.['x-health-check'] === '1') return;
-    const ip = extractClientIp(request, trustProxy);
+    const ip = extractClientIp(request, proxyOpts);
+    if (isLocalHealthCheck(request, ip)) return;
     if (!logPrivateRequests && isPrivateIp(ip)) return;
 
     const requestCount = trackIpRequest(ip);
     const requestMeta = extractRequestMeta(request, urlObj, {
-      trustProxy,
+      ...proxyOpts,
       requestBytes: Number(request.headers['content-length'] || 0) || 0,
       responseBytes,
       requestCount,
@@ -530,7 +532,7 @@ export function createAnalyticsStore({
 
     // Avoid wasting external GeoIP API quota on 404/error probes; use cached or Cloudflare geo headers
     if (statusCode >= 400) {
-      const geo = fastGeoOnly(ip, request.headers);
+      const geo = fastGeoOnly(ip, request.headers, request.socket?.remoteAddress);
       void appendLine('requests', {
         status_code: statusCode,
         server: { ...requestMeta, geo },
@@ -538,7 +540,7 @@ export function createAnalyticsStore({
       return;
     }
 
-    void lookupGeoIp(ip, request.headers).then(geo => {
+    void lookupGeoIp(ip, request.headers, request.socket?.remoteAddress).then(geo => {
       void appendLine('requests', {
         status_code: statusCode,
         server: { ...requestMeta, geo },
@@ -547,19 +549,19 @@ export function createAnalyticsStore({
   }
 
   function logSecurityEventAsync(request, urlObj, { statusCode, responseBytes = 0, reason = '' }) {
-    if (request.headers?.['x-health-check'] === '1') return;
-    const ip = extractClientIp(request, trustProxy);
+    const ip = extractClientIp(request, proxyOpts);
+    if (isLocalHealthCheck(request, ip)) return;
     if (!logPrivateRequests && isPrivateIp(ip)) return;
 
     const requestCount = trackIpRequest(ip);
     const requestMeta = extractRequestMeta(request, urlObj, {
-      trustProxy,
+      ...proxyOpts,
       requestBytes: Number(request.headers['content-length'] || 0) || 0,
       responseBytes,
       requestCount,
     });
     // Zero external GeoIP calls for blocked security events — rely strictly on cache or Cloudflare headers
-    const geo = fastGeoOnly(ip, request.headers);
+    const geo = fastGeoOnly(ip, request.headers, request.socket?.remoteAddress);
     void appendLine('requests', {
       status_code: statusCode,
       security_reason: safeShortText(reason, 48),
@@ -568,7 +570,7 @@ export function createAnalyticsStore({
   }
 
   function ingestContactAsync(request, urlObj, payload, requestBytes) {
-    const ip = extractClientIp(request, trustProxy);
+    const ip = extractClientIp(request, proxyOpts);
     if (!checkRateLimit(`contact:${ip}`, RATE_MAX_CONTACT, CONTACT_RATE_WINDOW_MS)) {
       return { status: 429, saved: false };
     }
@@ -578,19 +580,19 @@ export function createAnalyticsStore({
     }
     const name = safeShortText(payload?.name, 100);
     const email = safeShortText(payload?.email, 254);
-    const message = safeShortText(payload?.message, 5000);
+    const message = safeMultilineText(payload?.message, 5000);
     if (!name || name.length < 2 || !email || !EMAIL_RE.test(email) || !message || message.length < 10) {
       return { status: 400, saved: false };
     }
     const requestCount = trackIpRequest(ip);
     const requestMeta = extractRequestMeta(request, urlObj, {
-      trustProxy,
+      ...proxyOpts,
       requestBytes,
       responseBytes: 0,
       requestCount,
     });
 
-    void lookupGeoIp(ip, request.headers).then(geo => {
+    void lookupGeoIp(ip, request.headers, request.socket?.remoteAddress).then(geo => {
       void appendLine('contacts', {
         received_at: requestMeta.received_at,
         contact: {
@@ -621,5 +623,8 @@ export function createAnalyticsStore({
     flushDisk,
     dataDir,
     trustProxy,
+    proxyMode,
+    trustedProxyIps: parsedTrustedProxies,
+    trustGeoHeaders,
   };
 }

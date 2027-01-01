@@ -4,13 +4,13 @@ set -euo pipefail
 REVISION="${1:?Usage: release.sh <revision> <tarball>}"
 ARCHIVE="${2:?Usage: release.sh <revision> <tarball>}"
 
-if [[ ! "$REVISION" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+if [[ ! "$REVISION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ || "$REVISION" == *".."* ]]; then
   echo "Invalid revision identifier: $REVISION" >&2
   exit 1
 fi
 
-if [[ ! -f "$ARCHIVE" ]]; then
-  echo "Release archive not found: $ARCHIVE" >&2
+if [[ ! -f "$ARCHIVE" || -L "$ARCHIVE" ]]; then
+  echo "Release archive not found or invalid: $ARCHIVE" >&2
   exit 1
 fi
 
@@ -35,6 +35,8 @@ NODE_ENV=production
 HOST=127.0.0.1
 PORT=3050
 TRUST_PROXY=true
+PROXY_MODE=cloudflare
+TRUST_GEO_HEADERS=false
 GEOIP_ENABLED=true
 NEXT_PUBLIC_SITE_URL=https://esmailx.com
 ANALYTICS_DATA_DIR=$DATA_DIR
@@ -52,15 +54,74 @@ cleanup_stage() {
 }
 trap cleanup_stage EXIT
 
-tar -xzf "$ARCHIVE" -C "$STAGE_DIR"
+python3 - "$ARCHIVE" "$STAGE_DIR" <<'PY'
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tarfile
+
+archive = Path(sys.argv[1])
+stage = Path(sys.argv[2]).resolve()
+
+with tarfile.open(archive, "r:gz") as bundle:
+    members = bundle.getmembers()
+    for member in members:
+        raw_name = member.name
+        if not raw_name or "\x00" in raw_name or "\\" in raw_name:
+            raise SystemExit(f"Unsafe archive entry name: {raw_name!r}")
+        if raw_name.startswith("/"):
+            raise SystemExit(f"Absolute archive path rejected: {raw_name!r}")
+        parts = PurePosixPath(raw_name).parts
+        if ".." in parts:
+            raise SystemExit(f"Path traversal entry rejected: {raw_name!r}")
+        if member.issym() or member.islnk():
+            raise SystemExit(f"Link entry rejected in archive: {raw_name!r}")
+        if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
+            raise SystemExit(f"Special device entry rejected in archive: {raw_name!r}")
+        if not (member.isfile() or member.isdir()):
+            raise SystemExit(f"Unsupported entry type in archive: {raw_name!r}")
+
+    for member in members:
+        rel = PurePosixPath(member.name)
+        if rel.parts == () or rel.parts == (".",):
+            continue
+        dest = (stage / Path(*rel.parts)).resolve()
+        if os.path.commonpath([str(stage), str(dest)]) != str(stage):
+            raise SystemExit(f"Escaping archive entry rejected: {member.name!r}")
+        if member.isdir():
+            dest.mkdir(parents=True, exist_ok=True)
+        elif member.isfile():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            src = bundle.extractfile(member)
+            if src is None:
+                raise SystemExit(f"Unable to read archive file: {member.name!r}")
+            with src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            dest.chmod(member.mode & 0o755)
+PY
 
 if [[ ! -f "$STAGE_DIR/out/index.html" || ! -f "$STAGE_DIR/scripts/serve.mjs" ]]; then
   echo "Release archive is missing required out/index.html or scripts/serve.mjs" >&2
   exit 1
 fi
 
-TARGET_DIR="$RELEASES_DIR/$REVISION"
-rm -rf "$TARGET_DIR"
+RELEASE_DIR_NAME="$REVISION"
+if [[ -e "$RELEASES_DIR/$RELEASE_DIR_NAME" || -L "$RELEASES_DIR/$RELEASE_DIR_NAME" ]]; then
+  RELEASE_DIR_NAME="${REVISION}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+fi
+TARGET_DIR="$RELEASES_DIR/$RELEASE_DIR_NAME"
+
+python3 - "$RELEASES_DIR" "$TARGET_DIR" <<'PY'
+import os
+import sys
+
+releases = os.path.realpath(sys.argv[1])
+target = os.path.realpath(sys.argv[2])
+if target == releases or os.path.commonpath([releases, target]) != releases:
+    raise SystemExit(f"Resolved target directory escapes releases dir: {target}")
+PY
+
 mv "$STAGE_DIR" "$TARGET_DIR"
 trap - EXIT
 
@@ -79,9 +140,9 @@ check_health() {
   local attempts=20
   local i
   for ((i = 1; i <= attempts; i++)); do
-    if curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 \
-      && curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 \
-      && curl -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/ar/" >/dev/null 2>&1; then
+    if curl --connect-timeout 2 --max-time 5 -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 \
+      && curl --connect-timeout 2 --max-time 5 -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 \
+      && curl --connect-timeout 2 --max-time 5 -fsS -H "X-Health-Check: 1" "http://127.0.0.1:${PORT}/ar/" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.5
@@ -89,11 +150,11 @@ check_health() {
   return 1
 }
 
-switch_current "releases/$REVISION"
+switch_current "releases/$RELEASE_DIR_NAME"
 systemctl --user restart "$SERVICE_NAME"
 
 if ! check_health; then
-  echo "Health check failed for release $REVISION on port $PORT" >&2
+  echo "Health check failed for release $RELEASE_DIR_NAME on port $PORT" >&2
   if [[ -n "$PREVIOUS_TARGET" && -d "$APP_ROOT/$PREVIOUS_TARGET" ]]; then
     echo "Rolling back to $PREVIOUS_TARGET..." >&2
     switch_current "$PREVIOUS_TARGET"
@@ -111,7 +172,7 @@ if [[ -d "$DB_SYNC_DIR" && -d "$TARGET_DIR/scripts/projectos" ]]; then
   for script_name in client.mjs schema.mjs sync.mjs; do
     src_file="$TARGET_DIR/scripts/projectos/$script_name"
     dst_file="$DB_SYNC_DIR/$script_name"
-    if [[ -f "$src_file" ]] && ! cmp -s "$src_file" "$dst_file"; then
+    if [[ -f "$src_file" && ! -L "$src_file" && ! -L "$dst_file" ]] && ! cmp -s "$src_file" "$dst_file"; then
       cp "$src_file" "$dst_file"
       db_sync_changed=1
     fi
@@ -131,4 +192,4 @@ for rel in "${OLD_RELEASES[@]}"; do
   fi
 done
 
-echo "Deployed Esmail Portfolio release $REVISION to $APP_ROOT (port $PORT)"
+echo "Deployed Esmail Portfolio release $REVISION ($RELEASE_DIR_NAME) to $APP_ROOT (port $PORT)"

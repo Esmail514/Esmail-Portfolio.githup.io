@@ -17,9 +17,11 @@ export default function Experience({ locale }: { locale: Locale }) {
               <h3>{text(experience.role, locale)}</h3>
               <p className="experience-company">{experience.companyUrl ? <a href={experience.companyUrl} target="_blank" rel="noreferrer"><bdi>{text(experience.company, locale)}</bdi> <span aria-hidden="true">↗</span></a> : text(experience.company, locale)}</p>
               <p>{text(experience.description, locale)}</p>
-              <ul className="experience-highlights">
-                {experience.highlights.map((item) => <li key={item.en}>{text(item, locale)}</li>)}
-              </ul>
+              {experience.highlights.length > 0 && (
+                <ul className="experience-highlights">
+                  {experience.highlights.map((item) => <li key={item.en}>{text(item, locale)}</li>)}
+                </ul>
+              )}
               <ul className="tag-list">{experience.tech.map((tool) => <li key={tool}><bdi>{tool}</bdi></li>)}</ul>
               {experience.certificate && <a className="text-link" href={assetPath(experience.certificate)} target="_blank" rel="noreferrer">{ar ? "عرض شهادة التدريب" : "View training certificate"} <span aria-hidden="true">↗</span></a>}
             </li>

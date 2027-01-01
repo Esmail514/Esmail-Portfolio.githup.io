@@ -4,9 +4,34 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { sendContactMessage } from "@/lib/contact.mjs";
 import { trackEvent } from "@/lib/analytics";
 
+type FeedbackKey = "validation" | "success" | "activation" | "timeout" | "error";
+
+const FEEDBACK_MESSAGES: Record<FeedbackKey, Record<"en" | "ar", string>> = {
+  validation: {
+    en: "Enter your name and a message of at least 10 characters.",
+    ar: "أدخل اسمك ورسالة لا تقل عن 10 أحرف.",
+  },
+  success: {
+    en: "Thanks for reaching out. Your message was sent.",
+    ar: "شكرًا لتواصلك! تم إرسال رسالتك.",
+  },
+  activation: {
+    en: "This form is awaiting activation. Please email me directly using the link below.",
+    ar: "النموذج بانتظار التفعيل. يمكنك مراسلتي مباشرة عبر البريد أدناه.",
+  },
+  timeout: {
+    en: "The request timed out. Try again or email me directly.",
+    ar: "استغرق الاتصال وقتًا أطول من المتوقع. حاول مجددًا أو راسلني مباشرة عبر البريد.",
+  },
+  error: {
+    en: "The message couldn’t be sent. Try again or email me directly.",
+    ar: "تعذّر إرسال الرسالة. حاول مجددًا أو راسلني مباشرة عبر البريد.",
+  },
+};
+
 export default function ContactForm({ email, locale }: { email: string; locale: "en" | "ar" }) {
   const ar = locale === "ar";
-  const [feedback, setFeedback] = useState<{ type: "error" | "success"; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "error" | "success"; key: FeedbackKey } | null>(null);
   const [sending, setSending] = useState(false);
   const activeRequest = useRef<AbortController | null>(null);
 
@@ -20,7 +45,7 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
     const value = (key: string) => String(fields.get(key) ?? "").trim();
     const data = { name: value("name"), email: value("email"), message: value("message"), _honey: value("_honey") };
     if (data.name.length < 2 || data.message.length < 10) {
-      setFeedback({ type: "error", message: ar ? "أدخل اسمك ورسالة لا تقل عن 10 أحرف." : "Enter your name and a message of at least 10 characters." });
+      setFeedback({ type: "error", key: "validation" });
       return;
     }
 
@@ -32,6 +57,7 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
       controller.abort();
     }, 15000);
 
+    const pageUrl = `${window.location.origin}${window.location.pathname}`;
     setSending(true);
     setFeedback(null);
     // Fire-and-forget voluntary contact archive to the self-hosted server (zero latency impact).
@@ -40,26 +66,22 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
       void fetch(`${basePath}/api/contact`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: data.name, email: data.email, message: data.message, locale, page_url: window.location.href }),
+        body: JSON.stringify({ name: data.name, email: data.email, message: data.message, locale, page_url: pageUrl }),
         credentials: "same-origin",
         keepalive: true,
       }).catch(() => {});
     }
     try {
-      await sendContactMessage(data, { signal: controller.signal, recipient: email, pageUrl: window.location.href });
+      await sendContactMessage(data, { signal: controller.signal, recipient: email, pageUrl });
       trackEvent("contact_result", { target: "success" });
       form.reset();
-      setFeedback({ type: "success", message: ar ? "شكرًا لتواصلك! تم إرسال رسالتك." : "Thanks for reaching out. Your message was sent." });
+      setFeedback({ type: "success", key: "success" });
     } catch (error) {
       if (timedOut || !controller.signal.aborted) {
         trackEvent("contact_result", { target: timedOut ? "timeout" : "error" });
         const needsActivation = error instanceof Error && "code" in error && error.code === "ACTIVATION_REQUIRED";
-        const message = needsActivation
-          ? (ar ? "النموذج بانتظار التفعيل. يمكنك مراسلتي مباشرة عبر البريد أدناه." : "This form is awaiting activation. Please email me directly using the link below.")
-          : timedOut
-            ? (ar ? "استغرق الاتصال وقتًا أطول من المتوقع. حاول مجددًا أو راسلني مباشرة عبر البريد." : "The request timed out. Try again or email me directly.")
-            : (ar ? "تعذّر إرسال الرسالة. حاول مجددًا أو راسلني مباشرة عبر البريد." : "The message couldn’t be sent. Try again or email me directly.");
-        setFeedback({ type: "error", message });
+        const key: FeedbackKey = needsActivation ? "activation" : timedOut ? "timeout" : "error";
+        setFeedback({ type: "error", key });
       }
     } finally {
       window.clearTimeout(timeout);
@@ -85,7 +107,7 @@ export default function ContactForm({ email, locale }: { email: string; locale: 
           <button className="button button-primary" type="submit" aria-disabled={sending}>{sending ? (ar ? "جارٍ الإرسال…" : "Sending…") : (ar ? "إرسال الرسالة" : "Send message")} <span aria-hidden="true">↗</span></button>
         </div>
       </fieldset>
-      <p className={feedback ? `form-message form-${feedback.type}` : "form-message"} role="status">{feedback?.message}</p>
+      <p className={feedback ? `form-message form-${feedback.type}` : "form-message"} role="status">{feedback ? FEEDBACK_MESSAGES[feedback.key][locale] : ""}</p>
       <p className="form-direct"><a href={`mailto:${email}`}>{ar ? "أو راسلني مباشرة عبر البريد الإلكتروني" : "Or email me directly"} <span aria-hidden="true">↗</span></a></p>
     </form>
   );

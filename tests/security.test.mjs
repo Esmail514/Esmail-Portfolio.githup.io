@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createAnalyticsStore, extractRequestMeta } from '../scripts/analytics-server.mjs';
+import { createAnalyticsStore, extractClientIp, extractRequestMeta, isPrivateIp, normalizeIp } from '../scripts/analytics-server.mjs';
 import { createPortfolioServer } from '../scripts/serve.mjs';
 import {
   buildSecurityHeaders,
@@ -78,7 +78,7 @@ test('evaluateHostAndHttps rejects non-standard ports, enforces canonical host a
   // Non-standard ports rejected with 421
   for (const badHost of ['esmailx.com:8080', 'www.esmailx.com:8443', 'esmailx.com:2096', 'evil.example']) {
     const res = evaluateHostAndHttps(
-      { method: 'GET', headers: { host: badHost, 'x-forwarded-proto': 'https' }, socket: {} },
+      { method: 'GET', headers: { host: badHost, 'x-forwarded-proto': 'https' }, socket: { remoteAddress: '127.0.0.1' } },
       new URL('http://localhost/'),
       opts,
     );
@@ -88,7 +88,7 @@ test('evaluateHostAndHttps rejects non-standard ports, enforces canonical host a
 
   // www -> apex 301 redirect with sanitized leading slashes (no open redirect)
   const wwwRes = evaluateHostAndHttps(
-    { method: 'GET', headers: { host: 'www.esmailx.com', 'x-forwarded-proto': 'https' }, socket: {} },
+    { method: 'GET', headers: { host: 'www.esmailx.com', 'x-forwarded-proto': 'https' }, socket: { remoteAddress: '127.0.0.1' } },
     new URL('http://www.esmailx.com//evil.com/path?utm_source=github'),
     opts,
   );
@@ -98,7 +98,7 @@ test('evaluateHostAndHttps rejects non-standard ports, enforces canonical host a
 
   // HTTP -> HTTPS 301 redirect using cf-visitor
   const httpRes = evaluateHostAndHttps(
-    { method: 'GET', headers: { host: 'esmailx.com', 'cf-visitor': '{"scheme":"http"}' }, socket: {} },
+    { method: 'GET', headers: { host: 'esmailx.com', 'cf-visitor': '{"scheme":"http"}' }, socket: { remoteAddress: '127.0.0.1' } },
     new URL('http://esmailx.com/ar/'),
     opts,
   );
@@ -106,17 +106,34 @@ test('evaluateHostAndHttps rejects non-standard ports, enforces canonical host a
   assert.equal(httpRes.status, 301);
   assert.equal(httpRes.location, 'https://esmailx.com/ar/');
 
-  // Loopback allowed without redirect
+  // Loopback allowed without redirect only from actual loopback peer/client
   const loopbackRes = evaluateHostAndHttps(
-    { method: 'GET', headers: { host: '127.0.0.1:3050' }, socket: {} },
+    { method: 'GET', headers: { host: '127.0.0.1:3050' }, socket: { remoteAddress: '127.0.0.1' } },
     new URL('http://127.0.0.1:3050/'),
     opts,
   );
   assert.equal(loopbackRes.action, 'allow');
 
+  // Spoofed Host: localhost:9999 from public remote IP or public forwarded IP must be rejected
+  const spoofedDirect = evaluateHostAndHttps(
+    { method: 'POST', headers: { host: 'localhost:9999', 'cf-connecting-ip': '203.0.113.9' }, socket: { remoteAddress: '203.0.113.9' } },
+    new URL('http://localhost:9999/api/contact'),
+    opts,
+  );
+  assert.equal(spoofedDirect.action, 'reject');
+  assert.equal(spoofedDirect.status, 421);
+
+  const spoofedTunnel = evaluateHostAndHttps(
+    { method: 'POST', headers: { host: 'localhost:9999', 'cf-connecting-ip': '203.0.113.9' }, socket: { remoteAddress: '127.0.0.1' } },
+    new URL('http://localhost:9999/api/contact'),
+    opts,
+  );
+  assert.equal(spoofedTunnel.action, 'reject');
+  assert.equal(spoofedTunnel.status, 421);
+
   // Canonical HTTPS allowed
   const okRes = evaluateHostAndHttps(
-    { method: 'GET', headers: { host: 'esmailx.com', 'cf-visitor': '{"scheme":"https"}' }, socket: {} },
+    { method: 'GET', headers: { host: 'esmailx.com', 'cf-visitor': '{"scheme":"https"}' }, socket: { remoteAddress: '127.0.0.1' } },
     new URL('http://esmailx.com/'),
     opts,
   );
@@ -124,12 +141,50 @@ test('evaluateHostAndHttps rejects non-standard ports, enforces canonical host a
   assert.equal(okRes.isHttps, true);
 });
 
-test('detectForwardedScheme, same-origin checks, security headers, self-referral stripping, and section_view mapping', () => {
-  assert.equal(detectForwardedScheme({ headers: { 'cf-visitor': '{"scheme":"https"}' }, socket: {} }), 'https');
-  assert.equal(detectForwardedScheme({ headers: { 'x-forwarded-proto': 'http' }, socket: {} }), 'http');
+test('detectForwardedScheme, same-origin checks, proxy trust, IPv6 canonicalization, security headers, self-referral stripping, and section_view mapping', () => {
+  // Proxy headers honored from loopback trusted proxy, rejected from public remote IP
+  assert.equal(detectForwardedScheme({ headers: { 'cf-visitor': '{"scheme":"https"}' }, socket: { remoteAddress: '127.0.0.1' } }), 'https');
+  assert.equal(detectForwardedScheme({ headers: { 'x-forwarded-proto': 'http' }, socket: { remoteAddress: '127.0.0.1' } }), 'http');
+  assert.equal(detectForwardedScheme({ headers: { 'cf-visitor': '{"scheme":"https"}' }, socket: { remoteAddress: '203.0.113.5' } }), 'http');
+  assert.equal(detectForwardedScheme({ headers: { 'cf-visitor': '{"scheme":"https"}' }, socket: {} }), 'http');
+
+  assert.equal(extractClientIp({ headers: { 'cf-connecting-ip': '127.0.0.1' }, socket: { remoteAddress: '203.0.113.5' } }, true), '203.0.113.5');
+  assert.equal(
+    extractClientIp(
+      { headers: { 'x-forwarded-for': '127.0.0.1, 203.0.113.99' }, socket: { remoteAddress: '127.0.0.1' } },
+      { trustProxy: true, proxyMode: 'nginx' },
+    ),
+    '203.0.113.99',
+  );
+  assert.equal(
+    extractClientIp(
+      { headers: { 'cf-connecting-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.99' }, socket: { remoteAddress: '127.0.0.1' } },
+      { trustProxy: true, proxyMode: 'nginx' },
+    ),
+    '203.0.113.99',
+  );
+  assert.equal(
+    extractClientIp(
+      { headers: { 'x-forwarded-for': '203.0.113.99' }, socket: { remoteAddress: '127.0.0.1' } },
+      { trustProxy: true, proxyMode: 'cloudflare' },
+    ),
+    '127.0.0.1',
+  );
+
+  // IPv6 canonicalization & private classification
+  assert.equal(normalizeIp('::FFFF:127.0.0.1'), '127.0.0.1');
+  assert.equal(isPrivateIp('::FFFF:127.0.0.1'), true);
+  assert.equal(normalizeIp('0:0:0:0:0:0:0:1'), '::1');
+  assert.equal(isPrivateIp('0:0:0:0:0:0:0:1'), true);
+  assert.equal(normalizeIp('0:0:0:0:0:ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeIp('2001:DB8::1'), '2001:db8::1');
+  assert.equal(normalizeIp('2001:0db8::1'), '2001:db8::1');
+  assert.equal(isPrivateIp('fe80::1'), true);
+  assert.equal(isPrivateIp('febf::1'), true);
+  assert.equal(isPrivateIp('fec0::1'), false);
 
   assert.equal(
-    isSameOriginPost({ headers: { host: 'esmailx.com', origin: 'https://esmailx.com', 'sec-fetch-site': 'same-origin' } }, 'esmailx.com'),
+    isSameOriginPost({ headers: { host: 'esmailx.com', origin: 'https://esmailx.com', 'sec-fetch-site': 'same-origin' } }, 'esmailx.com', { isHttps: true }),
     true,
   );
   assert.equal(
@@ -137,13 +192,30 @@ test('detectForwardedScheme, same-origin checks, security headers, self-referral
     false,
   );
   assert.equal(
+    isSameOriginPost({ headers: { host: 'esmailx.com', origin: 'http://esmailx.com:8080', 'sec-fetch-site': 'same-site' } }, 'esmailx.com'),
+    false,
+  );
+  assert.equal(
+    isSameOriginPost({ headers: { host: 'esmailx.com', origin: 'http://esmailx.com', 'sec-fetch-site': 'same-origin' } }, 'esmailx.com', { isHttps: true }),
+    false,
+  );
+  assert.equal(
     isSameOriginPost({ headers: { host: 'esmailx.com', origin: 'null' } }, 'esmailx.com'),
     false,
   );
 
-  const httpsHtmlHeaders = buildSecurityHeaders({ isHttps: true, isHtml: true });
+  const httpsHtmlHeaders = buildSecurityHeaders({
+    isHttps: true,
+    isHtml: true,
+    scriptHashes: ["'sha256-abc123='"],
+    styleHashes: ["'sha256-def456='"],
+  });
   assert.match(httpsHtmlHeaders['Strict-Transport-Security'], /max-age=31536000/);
   assert.match(httpsHtmlHeaders['Content-Security-Policy'], /upgrade-insecure-requests/);
+  assert.match(httpsHtmlHeaders['Content-Security-Policy'], /script-src 'self' 'sha256-abc123='/);
+  assert.match(httpsHtmlHeaders['Content-Security-Policy'], /style-src 'self' 'sha256-def456='/);
+  assert.doesNotMatch(httpsHtmlHeaders['Content-Security-Policy'], /script-src[^;]*'unsafe-inline'/);
+  assert.doesNotMatch(httpsHtmlHeaders['Content-Security-Policy'], /style-src(?:-elem)?\s[^;]*'unsafe-inline'/);
   assert.equal(httpsHtmlHeaders['X-Frame-Options'], 'DENY');
   assert.equal(httpsHtmlHeaders['Cross-Origin-Opener-Policy'], 'same-origin');
 
@@ -193,9 +265,10 @@ test('server enforces WAF, penalty-box auto-ban, host/HTTPS rules, CSRF protecti
   await mkdir(join(staticDir, 'ar'), { recursive: true });
   await mkdir(join(staticDir, 'imgs'), { recursive: true });
   await mkdir(join(staticDir, '_next', 'static', 'media'), { recursive: true });
-  await writeFile(join(staticDir, 'index.html'), `<!doctype html><html><body>${'Home '.repeat(300)}</body></html>`, 'utf8');
+  await writeFile(join(staticDir, 'index.html'), `<!doctype html><html><head><style>body{margin:0}</style></head><body><script>window.__ok=1;</script>${'Home '.repeat(300)}</body></html>`, 'utf8');
   await writeFile(join(staticDir, 'ar', 'index.html'), `<!doctype html><html><body>${'Arabic '.repeat(300)}</body></html>`, 'utf8');
   await writeFile(join(staticDir, '404.html'), '<!doctype html><html><body>Not found</body></html>', 'utf8');
+  await writeFile(join(staticDir, 'app.js'), `${'console.log(1);\n'.repeat(120)}`, 'utf8');
   await writeFile(join(staticDir, 'imgs', 'Graduation.webp'), Buffer.from('RIFF....WEBP'));
   await writeFile(join(staticDir, '_next', 'static', 'media', 'nunito-latin-wght-normal.test123.woff2'), Buffer.from('wOF2'));
   await writeFile(join(staticDir, '_next', 'static', 'media', 'baloo-bhaijaan-2-arabic-wght-normal.test456.woff2'), Buffer.from('wOF2'));
@@ -221,98 +294,204 @@ test('server enforces WAF, penalty-box auto-ban, host/HTTPS rules, CSRF protecti
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  const rawReq = (path, headers = {}, { method = 'GET', body } = {}) =>
+    new Promise((resolveReq, rejectReq) => {
+      const req = http.request({ host: '127.0.0.1', port, path, method, headers }, res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolveReq({
+          status: res.statusCode,
+          headers: res.headers,
+          text: Buffer.concat(chunks).toString('utf8'),
+        }));
+      });
+      req.on('error', rejectReq);
+      if (body !== undefined) req.write(body);
+      req.end();
+    });
+
   try {
     // 1. Pre-warmed English page includes Link preloads, CDN cache headers, and security headers
-    const enRes = await fetch(`${baseUrl}/`, {
-      headers: { 'X-Forwarded-For': '198.51.100.10', 'X-Forwarded-Proto': 'https' },
+    const enRes = await rawReq('/', {
+      Host: 'esmailx.com',
+      'X-Forwarded-For': '198.51.100.10',
+      'X-Forwarded-Proto': 'https',
     });
     assert.equal(enRes.status, 200);
-    assert.match(enRes.headers.get('link') || '', /Graduation\.webp.*rel=preload/);
-    assert.match(enRes.headers.get('link') || '', /nunito-latin-wght-normal\.test123\.woff2.*rel=preload/);
-    assert.match(enRes.headers.get('cdn-cache-control') || '', /max-age=300/);
-    assert.equal(enRes.headers.get('x-frame-options'), 'DENY');
-    assert.match(enRes.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+    assert.match(enRes.headers.link || '', /Graduation\.webp.*rel=preload/);
+    assert.match(enRes.headers.link || '', /nunito-latin-wght-normal\.test123\.woff2.*rel=preload/);
+    assert.match(enRes.headers['cdn-cache-control'] || '', /max-age=300/);
+    assert.equal(enRes.headers['x-frame-options'], 'DENY');
+    assert.match(enRes.headers['content-security-policy'] || '', /frame-ancestors 'none'/);
+    assert.match(enRes.headers['content-security-policy'] || '', /script-src 'self' 'sha256-/);
+    assert.doesNotMatch(enRes.headers['content-security-policy'] || '', /script-src[^;]*'unsafe-inline'/);
 
-    // Arabic page preloads Baloo Arabic font
-    const arRes = await fetch(`${baseUrl}/ar/`, {
+    // Public client attempting Host: 127.0.0.1 bypass is rejected with 421
+    const spoofLocalHost = await fetch(`${baseUrl}/`, {
       headers: { 'X-Forwarded-For': '198.51.100.10', 'X-Forwarded-Proto': 'https' },
     });
+    assert.equal(spoofLocalHost.status, 421);
+
+    // Distinct ETags per encoding, Vary: Accept-Encoding even when uncompressed, q=0 respected
+    const rawJs = await fetch(`${baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'br;q=0, gzip;q=0' } });
+    assert.equal(rawJs.status, 200);
+    assert.equal(rawJs.headers.get('content-encoding'), null);
+    assert.match(rawJs.headers.get('vary') || '', /Accept-Encoding/i);
+    const rawEtag = rawJs.headers.get('etag');
+
+    const gzJs = await fetch(`${baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'br;q=0, gzip;q=1' } });
+    assert.equal(gzJs.status, 200);
+    assert.equal(gzJs.headers.get('content-encoding'), 'gzip');
+    const gzEtag = gzJs.headers.get('etag');
+    assert.notEqual(rawEtag, gzEtag);
+
+    const notMod = await fetch(`${baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': `W/${gzEtag}` } });
+    assert.equal(notMod.status, 304);
+
+    // Portrait hotlink protection blocks trailing-slash bypass and avoids shared CDN caching
+    const portraitBypass = await fetch(`${baseUrl}/imgs/Graduation.webp/`, {
+      headers: { 'Sec-Fetch-Site': 'cross-site', Referer: 'https://evil.example/' },
+    });
+    assert.equal(portraitBypass.status, 403);
+    const portraitOk = await fetch(`${baseUrl}/imgs/Graduation.webp`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal(portraitOk.status, 200);
+    assert.match(portraitOk.headers.get('cache-control') || '', /private/);
+    assert.match(portraitOk.headers.get('cdn-cache-control') || '', /no-store/);
+    assert.match(portraitOk.headers.get('vary') || '', /Referer/);
+    assert.match(portraitOk.headers.get('vary') || '', /Sec-Fetch-Site/);
+    const portraitSlashOk = await fetch(`${baseUrl}/imgs/Graduation.webp/`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal(portraitSlashOk.status, 404);
+
+    // Arabic page preloads Baloo Arabic font
+    const arRes = await rawReq('/ar/', {
+      Host: 'esmailx.com',
+      'X-Forwarded-For': '198.51.100.10',
+      'X-Forwarded-Proto': 'https',
+    });
     assert.equal(arRes.status, 200);
-    assert.match(arRes.headers.get('link') || '', /baloo-bhaijaan-2-arabic-wght-normal\.test456\.woff2/);
+    assert.match(arRes.headers.link || '', /baloo-bhaijaan-2-arabic-wght-normal\.test456\.woff2/);
 
     const geoBeforeAttacks = geoFetches;
 
     // 2. Exploit probes return instant 403 (0 bytes) and trigger 0 external GeoIP calls
     for (const probe of ['/wp-admin/install.php', '/.env', '/.git/config']) {
-      const res = await fetch(`${baseUrl}${probe}`, {
-        headers: { 'CF-Connecting-IP': '203.0.113.200', 'CF-IPCountry': 'SG' },
+      const res = await rawReq(probe, {
+        Host: 'esmailx.com',
+        'CF-Connecting-IP': '203.0.113.200',
+        'CF-IPCountry': 'SG',
       });
       assert.equal(res.status, 403);
-      assert.equal((await res.text()).length, 0);
+      assert.equal(res.text.length, 0);
     }
     assert.equal(geoFetches, geoBeforeAttacks, 'blocked probes must never trigger external GeoIP fetches');
 
     // 3. After 3 probes (6 strikes >= banThreshold=6), scanner IP is auto-banned even on "/"
-    const bannedRes = await fetch(`${baseUrl}/`, {
-      headers: { 'CF-Connecting-IP': '203.0.113.200', 'CF-IPCountry': 'SG' },
+    const bannedRes = await rawReq('/', {
+      Host: 'esmailx.com',
+      'CF-Connecting-IP': '203.0.113.200',
+      'CF-IPCountry': 'SG',
     });
     assert.equal(bannedRes.status, 429);
-    assert.ok(Number(bannedRes.headers.get('retry-after')) > 0);
+    assert.ok(Number(bannedRes.headers['retry-after']) > 0);
 
     // 4. Cross-site POST to /api/analytics and /api/contact blocked with 403
-    const csrfRes = await fetch(`${baseUrl}/api/analytics`, {
-      method: 'POST',
-      headers: {
+    const csrfRes = await rawReq(
+      '/api/analytics',
+      {
+        Host: 'esmailx.com',
         'Content-Type': 'application/json',
         'CF-Connecting-IP': '198.51.100.11',
+        'CF-Visitor': '{"scheme":"https"}',
         Origin: 'https://evil.example',
         'Sec-Fetch-Site': 'cross-site',
       },
-      body: JSON.stringify({ events: [] }),
-    });
+      { method: 'POST', body: JSON.stringify({ events: [] }) },
+    );
     assert.equal(csrfRes.status, 403);
 
     // 5. Contact honeypot & invalid email rejected with 400
-    const honeyRes = await fetch(`${baseUrl}/api/contact`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.12' },
-      body: JSON.stringify({ name: 'Bot', email: 'bot@example.com', message: 'Buy crypto now spam!', _honey: 'filled' }),
-    });
+    const honeyRes = await rawReq(
+      '/api/contact',
+      {
+        Host: 'esmailx.com',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.12',
+        'CF-Visitor': '{"scheme":"https"}',
+        Origin: 'https://esmailx.com',
+      },
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Bot', email: 'bot@example.com', message: 'Buy crypto now spam!', _honey: 'filled' }),
+      },
+    );
     assert.equal(honeyRes.status, 400);
 
-    const badEmailRes = await fetch(`${baseUrl}/api/contact`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.12' },
-      body: JSON.stringify({ name: 'Test User', email: 'not-an-email', message: 'Valid length message here.' }),
-    });
+    const badEmailRes = await rawReq(
+      '/api/contact',
+      {
+        Host: 'esmailx.com',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.12',
+        'CF-Visitor': '{"scheme":"https"}',
+        Origin: 'https://esmailx.com',
+      },
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Test User', email: 'not-an-email', message: 'Valid length message here.' }),
+      },
+    );
     assert.equal(badEmailRes.status, 400);
 
     // 6. Admin report brute-force lockout after 3 invalid attempts
     for (let i = 0; i < 3; i += 1) {
-      const badAuth = await fetch(`${baseUrl}/api/analytics/report`, {
-        headers: { Authorization: 'Bearer wrong-token', 'CF-Connecting-IP': '198.51.100.50' },
+      const badAuth = await rawReq('/api/analytics/report', {
+        Host: 'esmailx.com',
+        'CF-Visitor': '{"scheme":"https"}',
+        Authorization: 'Bearer wrong-token',
+        'CF-Connecting-IP': '198.51.100.50',
       });
       assert.equal(badAuth.status, 401);
     }
-    const lockedAuth = await fetch(`${baseUrl}/api/analytics/report`, {
-      headers: { Authorization: 'Bearer top-secret-token', 'CF-Connecting-IP': '198.51.100.50' },
+    const lockedAuth = await rawReq('/api/analytics/report', {
+      Host: 'esmailx.com',
+      'CF-Visitor': '{"scheme":"https"}',
+      Authorization: 'Bearer top-secret-token',
+      'CF-Connecting-IP': '198.51.100.50',
     });
     assert.equal(lockedAuth.status, 429);
 
-    // 7. Loopback health check requests are not logged into requests-*.ndjson
+    // 7. Loopback health check requests are not logged; spoofed remote X-Health-Check IS logged
     const healthPage = await fetch(`${baseUrl}/`, { headers: { 'X-Health-Check': '1' } });
     assert.equal(healthPage.status, 200);
+    const spoofHealthProbe = await rawReq('/wp-admin/install.php', {
+      Host: 'esmailx.com',
+      'CF-Connecting-IP': '198.51.100.44',
+      'X-Health-Check': '1',
+    });
+    assert.equal(spoofHealthProbe.status, 403);
+
+    // Oversized body receives HTTP 413 JSON response cleanly (not TCP reset)
+    const bigRes = await rawReq(
+      '/api/contact',
+      {
+        Host: 'esmailx.com',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.66',
+        'CF-Visitor': '{"scheme":"https"}',
+        Origin: 'https://esmailx.com',
+      },
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Big', email: 'big@example.com', message: 'A'.repeat(20_000) }),
+      },
+    );
+    assert.equal(bigRes.status, 413);
 
     // 8. Real HTTP Host / non-standard port / www / HTTP->HTTPS enforcement
-    const rawReq = (path, headers) =>
-      new Promise((resolveReq, rejectReq) => {
-        const req = http.request({ host: '127.0.0.1', port, path, method: 'GET', headers }, res => {
-          res.resume();
-          res.on('end', () => resolveReq({ status: res.statusCode, headers: res.headers }));
-        });
-        req.on('error', rejectReq);
-        req.end();
-      });
 
     const port8080 = await rawReq('/', { Host: 'esmailx.com:8080', 'CF-Connecting-IP': '198.51.100.70' });
     assert.equal(port8080.status, 421);
@@ -350,6 +529,7 @@ test('server enforces WAF, penalty-box auto-ban, host/HTTPS rules, CSRF protecti
     const sgBlocked = lines.find(r => r.server?.ip === '203.0.113.200' && r.status_code === 403);
     assert.ok(sgBlocked);
     assert.equal(sgBlocked.server.geo.country_code, 'SG');
+    assert.equal(lines.some(r => r.server?.ip === '198.51.100.44' && r.status_code === 403), true);
   } finally {
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(workDir, { recursive: true, force: true });

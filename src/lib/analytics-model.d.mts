@@ -7,6 +7,7 @@ export const RETENTION_MS: number;
 export const EVENT_NAMES: Set<string>;
 export function safeSlug(value: unknown): string | undefined;
 export function safeShortText(value: unknown, maxLen?: number): string | undefined;
+export function safeMultilineText(value: unknown, maxLen?: number): string | undefined;
 export function campaign(search: string): Record<string, string>;
 export function referrerHost(value: string, currentHost?: string): string;
 export function analyticsEndpoint(value: string | undefined, origin: string): string | null;

@@ -196,5 +196,61 @@ test('mergeVisitor tracks first/last seen, visit count and last context', () => 
   assert.equal(updated.last_path, '/ar/');
   assert.equal(updated.last_city, 'Riyadh');
   assert.equal(updated.first_seen_at, visitor.first_seen_at);
+  assert.equal(visitor.visit_count, 2, 'mergeVisitor must not mutate previous snapshot');
   assertKnownColumns('visitors', updated);
+});
+
+test('mergeSession does not mutate snapshots, handles out-of-order events, preserves bot_risk, and counts real clicks/hiring intent', () => {
+  const s1 = mergeSession(undefined, {
+    event: {
+      id: 'e1',
+      name: 'page_view',
+      at: 1_700_000_060_000,
+      session_id: 's1',
+      visitor_id: 'v1',
+      path: '/',
+      locale: 'en',
+      profile: { webdriver: true, features: { webgpu: true } },
+    },
+    server: { headers: { user_agent: 'Mozilla/5.0' } },
+  });
+  assert.equal(s1.bot_risk, true);
+  assert.equal(s1.page_views, 1);
+
+  const s2 = mergeSession(s1, {
+    event: {
+      id: 'e2',
+      name: 'project_open',
+      at: 1_700_000_010_000,
+      session_id: 's1',
+      visitor_id: 'v1',
+      path: '/',
+      locale: 'en',
+      properties: { target: 'fastaqim' },
+    },
+    server: { headers: { user_agent: 'Mozilla/5.0' } },
+  });
+  assert.equal(s1.total_clicks, 0, 'mergeSession must not mutate previous snapshot');
+  assert.equal(s2.total_clicks, 1);
+  assert.equal(s2.bot_risk, true, 'bot_risk must remain true across subsequent events');
+  assert.equal(s2.duration_ms, 50_000);
+  assert.ok(Date.parse(s2.ended_at) > Date.parse(s2.started_at));
+  assert.equal(s2.has_hiring_intent, false);
+
+  const s3 = mergeSession(s2, {
+    event: {
+      id: 'e3',
+      name: 'contact_submit',
+      at: 1_700_000_090_000,
+      session_id: 's1',
+      visitor_id: 'v1',
+      path: '/',
+      locale: 'en',
+    },
+    server: { headers: { user_agent: 'Mozilla/5.0' } },
+  });
+  assert.equal(s3.total_clicks, 2);
+  assert.equal(s3.has_hiring_intent, true);
+  assert.equal(s3.duration_ms, 80_000);
+  assert.equal(s2.total_clicks, 1);
 });

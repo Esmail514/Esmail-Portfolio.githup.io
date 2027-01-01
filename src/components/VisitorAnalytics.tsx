@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useReportWebVitals } from "next/web-vitals";
-import { startAnalytics, trackEvent } from "@/lib/analytics";
+import { setAnalyticsLocale, startAnalytics, trackEvent } from "@/lib/analytics";
 
 const metrics = new Set(["FCP", "LCP", "CLS", "INP", "TTFB"]);
 function reportMetric(metric: { name: string; value: number }) {
@@ -10,15 +10,19 @@ function reportMetric(metric: { name: string; value: number }) {
 }
 
 export default function VisitorAnalytics({ locale }: { locale: "en" | "ar" }) {
+  const initialLocale = useRef(locale);
   useEffect(
     () =>
       startAnalytics(
-        locale,
+        initialLocale.current,
         process.env.NEXT_PUBLIC_ANALYTICS_ENDPOINT,
         process.env.NEXT_PUBLIC_BASE_PATH || ""
       ),
-    [locale]
+    []
   );
+  useEffect(() => {
+    setAnalyticsLocale(locale);
+  }, [locale]);
   useReportWebVitals(reportMetric);
   return null;
 }

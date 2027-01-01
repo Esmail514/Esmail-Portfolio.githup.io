@@ -2,7 +2,19 @@
 
 import { useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 
-export default function ProjectPreview({ id, title, children, locale }: { id: string; title: string; children: ReactNode; locale: "en" | "ar" }) {
+export default function ProjectPreview({
+  id,
+  title,
+  previewImage,
+  children,
+  locale,
+}: {
+  id: string;
+  title: string;
+  previewImage?: ReactNode;
+  children: ReactNode;
+  locale: "en" | "ar";
+}) {
   const ar = locale === "ar";
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -51,10 +63,11 @@ export default function ProjectPreview({ id, title, children, locale }: { id: st
       >
         <div className="dialog-inner">
           <header>
-            <h2 id={`preview-${id}`}>{title}</h2>
+            <p className="dialog-title" id={`preview-${id}`}>{title}</p>
             <button type="button" className="dialog-close" aria-label={ar ? "إغلاق تفاصيل المشروع" : "Close project details"} onClick={() => dialog.current?.close()} autoFocus>×</button>
           </header>
-          {opened ? children : null}
+          {opened ? previewImage : null}
+          {children}
         </div>
       </dialog>
     </>

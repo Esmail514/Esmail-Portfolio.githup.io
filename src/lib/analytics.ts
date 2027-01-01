@@ -69,6 +69,7 @@ let memoryQueue: AnalyticsEvent[] = [];
 let queueHydrated = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let receive: ((name: string, properties?: Record<string, unknown>) => void) | undefined;
+let updateLocale: ((locale: "en" | "ar") => void) | undefined;
 let memoryOptOut: boolean | undefined;
 
 export function privacySignal() {
@@ -95,7 +96,7 @@ export function setAnalyticsDisabled(disabled: boolean) {
   } catch {
     /* In-memory preference below still applies. */
   }
-  if (disabled) clearVisitorCookie();
+  if (disabled) clearVisitorIdentity();
   window.dispatchEvent(new CustomEvent("portfolio-analytics-preference", { detail: { disabled } }));
 }
 
@@ -119,6 +120,11 @@ export function trackEvent(name: string, properties?: Record<string, unknown>) {
   receive?.(name, properties);
 }
 
+/** Updates active locale/path after an instant client-side language switch. */
+export function setAnalyticsLocale(locale: "en" | "ar") {
+  updateLocale?.(locale);
+}
+
 function setVisitorCookie(id: string) {
   try {
     const secure = location.protocol === "https:" ? "; Secure" : "";
@@ -130,9 +136,20 @@ function setVisitorCookie(id: string) {
 
 function clearVisitorCookie() {
   try {
-    document.cookie = `${VISITOR_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax`;
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `${VISITOR_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
   } catch {
     /* Ignore restricted environments. */
+  }
+}
+
+function clearVisitorIdentity() {
+  clearVisitorCookie();
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(VISITOR_KEY);
+  } catch {
+    /* Ignore storage errors. */
   }
 }
 
@@ -408,9 +425,9 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
   const osInfo = detectOS(ua);
   const deviceType = detectDeviceType(ua);
 
-  let visitor = visitorIdentity();
-  let session = "";
   let enabled = !analyticsDisabled();
+  let visitor: { id: string; returning: boolean; visit_count: number } | null = enabled ? visitorIdentity() : null;
+  let session = "";
   let transportUnavailable = false;
   let inFlight: AbortController | null = null;
   let scrollFrame = 0;
@@ -428,7 +445,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
 
   const seenSections = new Set<string>();
   const depths = new Set<number>();
-  const sections = new Set(["home", "projects", "about", "skills", "experience", "certificates", "contact"]);
+  const sections = new Set(["home", "projects", "about", "skills", "experience", "certificates", "faq", "contact"]);
 
   const context = {
     page_id: pageId,
@@ -443,9 +460,9 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
   function record(
     name: string,
     properties: Record<string, unknown> = {},
-    extra?: { profile?: ReturnType<typeof cleanProfile>; immediate?: boolean }
+    extra?: { profile?: ReturnType<typeof cleanProfile>; immediate?: boolean; virtual?: boolean }
   ) {
-    if (!enabled || stopped || !EVENT_NAMES.has(name)) return;
+    if (!enabled || !visitor || stopped || !EVENT_NAMES.has(name)) return;
     session = sessionId();
     const event: AnalyticsEvent = {
       id: crypto.randomUUID(),
@@ -456,7 +473,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
       ...context,
       properties: cleanProperties(properties),
     };
-    if (name === "page_view") {
+    if (name === "page_view" && !extra?.virtual) {
       event.acquisition = {
         referrer_host: referrerHost(document.referrer, location.hostname),
         campaign: campaign(location.search),
@@ -665,6 +682,8 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
     if (link) {
       if (link.classList.contains("language-switch")) {
+        // Navbar emits language_switch before flipping hrefLang on client-side switches.
+        if (event.defaultPrevented) return;
         const targetLang = link.getAttribute("hreflang") === "ar" ? "ar" : "en";
         record("language_switch", { target: targetLang, ...coords });
         return;
@@ -796,14 +815,9 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     observer?.disconnect();
     if (!enabled) {
       inFlight?.abort();
+      visitor = null;
       writeQueue([], true);
-      clearVisitorCookie();
-      try {
-        sessionStorage.removeItem(SESSION_KEY);
-        localStorage.removeItem(VISITOR_KEY);
-      } catch {
-        /* Ignore storage errors. */
-      }
+      clearVisitorIdentity();
     } else {
       visitor = visitorIdentity();
       seenSections.clear();
@@ -818,8 +832,22 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
   }
 
   receive = (name, props) => record(name, props);
+  updateLocale = (nextLocale) => {
+    if (stopped || context.locale === nextLocale) return;
+    if (enabled && document.visibilityState === "visible") engagement();
+    context.locale = nextLocale;
+    context.path = nextLocale === "ar" ? "/ar/" : "/";
+    if (enabled) {
+      visitor = visitor ?? visitorIdentity();
+      seenSections.clear();
+      depths.clear();
+      record("page_view", {}, { virtual: true });
+      scrollDepth();
+      observeSections();
+    }
+  };
 
-  if (enabled) {
+  if (enabled && visitor) {
     const fastProfile = collectFastProfile(browserInfo, osInfo, deviceType, visitor, ua);
     record("page_view", {}, { profile: fastProfile });
     scrollDepth();
@@ -829,6 +857,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     });
   } else {
     writeQueue([], true);
+    clearVisitorIdentity();
   }
 
   const timer = setInterval(() => {
@@ -860,6 +889,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
     void flush(true);
     stopped = true;
     if (receive) receive = undefined;
+    if (updateLocale) updateLocale = undefined;
     observer?.disconnect();
     clearInterval(timer);
     if (resizeTimer !== null) clearTimeout(resizeTimer);

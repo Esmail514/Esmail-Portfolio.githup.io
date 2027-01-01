@@ -46,6 +46,15 @@ export function safeShortText(value, maxLen = 64) {
   return cleaned ? cleaned.slice(0, maxLen) : undefined;
 }
 
+export function safeMultilineText(value, maxLen = 5000) {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
 function roundNum(value, decimals = 3) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   const factor = 10 ** decimals;

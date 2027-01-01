@@ -338,6 +338,17 @@ export function mapContact(record) {
 /* Aggregations (sessions + visitors)                                  */
 /* ------------------------------------------------------------------ */
 
+const CLICK_EVENT_NAMES = new Set([
+  'click',
+  'project_open',
+  'project_link',
+  'certificate_open',
+  'certificate_verify',
+  'external_link',
+  'contact_link',
+  'contact_submit',
+]);
+
 export function mergeSession(current, record) {
   const event = record?.event;
   if (!event || !event.session_id) return current;
@@ -348,24 +359,41 @@ export function mergeSession(current, record) {
   const acquisition = event.acquisition || {};
   const at = num(event.at) ?? Date.now();
 
-  const next = current || {
-    session_id: event.session_id,
-    visitor_id: event.visitor_id,
-    started_at: iso(at),
-    entry_path: event.path,
-    locale: event.locale,
-    page_views: 0,
-    total_clicks: 0,
-    max_scroll_pct: 0,
-  };
+  const next = current
+    ? {
+        ...current,
+        ...(current.profile_json ? { profile_json: { ...current.profile_json } } : {}),
+      }
+    : {
+        session_id: event.session_id,
+        visitor_id: event.visitor_id,
+        started_at: iso(at),
+        ended_at: iso(at),
+        entry_path: event.path,
+        locale: event.locale,
+        page_views: 0,
+        total_clicks: 0,
+        max_scroll_pct: 0,
+      };
+
+  const prevStartMs = Date.parse(next.started_at);
+  const prevEndMs = Date.parse(next.ended_at || next.started_at);
+  const startMs = Number.isFinite(prevStartMs) ? Math.min(prevStartMs, at) : at;
+  const endMs = Number.isFinite(prevEndMs) ? Math.max(prevEndMs, at) : at;
 
   next.visitor_id = next.visitor_id || event.visitor_id;
-  next.ended_at = iso(at);
-  next.duration_ms = Math.max(0, at - Date.parse(next.started_at));
+  if (!Number.isFinite(prevStartMs) || at < prevStartMs) {
+    if (event.path) next.entry_path = event.path;
+  }
+  next.started_at = iso(startMs);
+  next.ended_at = iso(endMs);
+  next.duration_ms = Math.max(0, endMs - startMs);
   next.page_views = (next.page_views || 0) + (event.name === 'page_view' ? 1 : 0);
-  next.total_clicks = (next.total_clicks || 0) + (event.name === 'click' ? 1 : 0);
+  next.total_clicks = (next.total_clicks || 0) + (CLICK_EVENT_NAMES.has(event.name) ? 1 : 0);
   if (typeof props.percent === 'number') next.max_scroll_pct = Math.max(next.max_scroll_pct || 0, props.percent);
-  if (event.name === 'page_exit' || event.name === 'navigation') next.exit_path = event.path;
+  if ((event.name === 'page_exit' || event.name === 'navigation') && (!Number.isFinite(prevEndMs) || at >= prevEndMs)) {
+    next.exit_path = event.path;
+  }
   if (acquisition.referrer_host && !next.referrer_host) next.referrer_host = acquisition.referrer_host;
   const campaign = acquisition.campaign || {};
   for (const key of ['utm_source', 'utm_medium', 'utm_campaign']) {
@@ -384,8 +412,9 @@ export function mergeSession(current, record) {
   }
 
   // Device / browser / screen (client-side profile).
-  if (!next.profile_json && Object.keys(profile).length) next.profile_json = { ...profile };
-  else if (Object.keys(profile).length) Object.assign(next.profile_json, profile);
+  if (Object.keys(profile).length) {
+    next.profile_json = next.profile_json ? { ...next.profile_json, ...profile } : { ...profile };
+  }
 
   const map = {
     device_type: profile.device_type ?? event.device,
@@ -421,15 +450,20 @@ export function mergeSession(current, record) {
   }
 
   const features = profile.features || {};
+  const targetStr = String(props.target || '');
   next.is_engaged_reader = Boolean(
     (next.duration_ms || 0) >= 60_000 || (next.max_scroll_pct || 0) >= 100 || (next.page_views || 0) >= 3,
   );
   next.has_hiring_intent = Boolean(
     next.has_hiring_intent ||
-      (event.name === 'click' && /contact|email|mail|hire|resume|cv/i.test(String(props.target || ''))),
+      event.name === 'contact_submit' ||
+      event.name === 'contact_link' ||
+      (event.name === 'external_link' && targetStr === 'linkedin') ||
+      (event.name === 'navigation' && /contact|hire/i.test(targetStr)) ||
+      (event.name === 'click' && /contact|email|mail|hire|resume|cv/i.test(targetStr)),
   );
   next.is_high_tech = Boolean(next.is_high_tech || features.webgpu === true || features.webgl2 === true);
-  next.bot_risk = Boolean(profile.webdriver === true || isBotUserAgent(server.headers?.user_agent));
+  next.bot_risk = Boolean(next.bot_risk || profile.webdriver === true || isBotUserAgent(server.headers?.user_agent));
 
   return compact(next);
 }
@@ -442,13 +476,19 @@ export function mergeVisitor(current, record) {
   const geo = server.geo || {};
   const at = num(event.at) ?? Date.now();
 
-  const next = current || {
-    visitor_id: event.visitor_id,
-    first_seen_at: iso(at),
-    visit_count: 0,
-  };
+  const next = current
+    ? { ...current }
+    : {
+        visitor_id: event.visitor_id,
+        first_seen_at: iso(at),
+        last_seen_at: iso(at),
+        visit_count: 0,
+      };
 
-  next.last_seen_at = iso(Math.max(Date.parse(next.last_seen_at || next.first_seen_at), at));
+  const prevFirstMs = Date.parse(next.first_seen_at);
+  const prevLastMs = Date.parse(next.last_seen_at || next.first_seen_at);
+  next.first_seen_at = iso(Number.isFinite(prevFirstMs) ? Math.min(prevFirstMs, at) : at);
+  next.last_seen_at = iso(Number.isFinite(prevLastMs) ? Math.max(prevLastMs, at) : at);
   if (typeof profile.visit_count === 'number') next.visit_count = Math.max(next.visit_count || 0, profile.visit_count);
   if (typeof profile.returning === 'boolean') next.is_returning = profile.returning;
   next.last_locale = event.locale ?? next.last_locale;

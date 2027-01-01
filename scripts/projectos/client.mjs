@@ -1,6 +1,5 @@
 /**
  * Minimal ProjectOS auto-API client (Node built-ins only).
- * Docs: https://projectos.esmailx.com/api/v1/docs
  */
 
 export class ProjectOsError extends Error {

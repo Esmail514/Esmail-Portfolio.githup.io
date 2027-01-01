@@ -389,15 +389,6 @@ html[data-theme="dark"] .theme-icon-sun { opacity: 1; transform: rotate(0) scale
 .related-card p { color: var(--muted); font-size: 0.96rem; }
 .related-card .text-link { margin-top: auto; }
 
-.faq-section { border-top: 1px solid var(--line); }
-.faq-list { display: grid; gap: 0.75rem; max-width: 56rem; }
-.faq-item { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-.faq-item[open] { border-color: var(--control-border); }
-.faq-item summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 54px; padding: 0.95rem 1.25rem; font-size: 1.02rem; font-weight: 700; cursor: pointer; }
-.faq-item summary::-webkit-details-marker { display: none; }
-.faq-item summary::after { content: "+"; flex-shrink: 0; font-size: 1.3rem; line-height: 1; color: var(--accent); transition: transform 180ms var(--motion-ease); }
-.faq-item[open] summary::after { transform: rotate(45deg); }
-.faq-answer { padding: 0 1.25rem 1.15rem; color: var(--muted); font-size: 0.98rem; max-width: 66ch; }
 @media (min-width: 48rem) {
   .project-detail-body { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); align-items: start; }
   .related-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -503,6 +494,5 @@ html[lang="ar"] .project-detail-header h1 { letter-spacing: 0; line-height: 1.35
   [data-scroll-fade] { opacity: 1 !important; transform: none !important; }
   .theme-icon { transition: none; }
   .brand-x-arm, .brand-x-slash { transition: none; }
-  .faq-item summary::after { transition: none; }
   .brand:hover .brand-x-slash, .brand:focus-visible .brand-x-slash { transform: none; }
 }

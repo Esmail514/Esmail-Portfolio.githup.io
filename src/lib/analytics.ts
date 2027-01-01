@@ -445,7 +445,7 @@ export function startAnalytics(locale: "en" | "ar", endpointValue?: string, base
 
   const seenSections = new Set<string>();
   const depths = new Set<number>();
-  const sections = new Set(["home", "projects", "about", "skills", "experience", "certificates", "faq", "contact"]);
+  const sections = new Set(["home", "projects", "about", "skills", "experience", "certificates", "contact"]);
 
   const context = {
     page_id: pageId,

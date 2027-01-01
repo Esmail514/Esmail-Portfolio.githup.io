@@ -8,7 +8,6 @@ import About from "@/components/About";
 import Skills from "@/components/Skills";
 import Experience from "@/components/Experience";
 import Certificates from "@/components/Certificates";
-import Faq from "@/components/Faq";
 import Contact from "@/components/Contact";
 import Footer from "@/components/Footer";
 import ScrollMotion from "@/components/ScrollMotion";
@@ -90,7 +89,6 @@ export default function PortfolioApp({ initialLocale }: { initialLocale: Locale 
         </div>
         <Experience locale={locale} />
         <Certificates certificates={certificates} locale={locale} />
-        <Faq locale={locale} />
         <Contact locale={locale} />
         <ScrollMotion />
       </main>

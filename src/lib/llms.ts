@@ -2,7 +2,6 @@ import { certificates } from "./certificates";
 import { experiences, profile, projects, skillGroups } from "./data";
 import {
   ALTERNATE_NAMES,
-  faqItems,
   pagePath,
   projectPagePath,
   resolveAbsoluteUrl,
@@ -40,9 +39,9 @@ export function buildLlmsTxt(): string {
     "",
     "## Primary Pages",
     "",
-    `- [English Portfolio](${homeEn}): Full profile, selected projects, skills, experience, 16 certificates, FAQ, and contact.`,
+    `- [English Portfolio](${homeEn}): Full profile, selected projects, skills, experience, 16 certificates, and contact.`,
     `- [Arabic Portfolio (النسخة العربية)](${homeAr}): Complete Arabic version of the portfolio.`,
-    `- [Full AI Dossier (llms-full.txt)](${fullUrl}): Complete structured Markdown reference with all projects, experience, skills, certificates, verification links, and FAQ answers in English and Arabic.`,
+    `- [Full AI Dossier (llms-full.txt)](${fullUrl}): Complete structured Markdown reference with all projects, experience, skills, certificates, and verification links in English and Arabic.`,
     "",
     "## Projects",
     "",
@@ -99,15 +98,6 @@ export function buildLlmsFullTxt(): string {
     return `- **${cert.title.en}** — ${cert.issuer.en} (${cert.date}). ${cert.description.en} Skills: ${cert.skills.join(", ")}. File: ${fileUrl}${verify}`;
   });
 
-  const faqLines = faqItems.flatMap((item) => [
-    `### ${item.question.en}`,
-    item.answer.en,
-    "",
-    `**${item.question.ar}**`,
-    item.answer.ar,
-    "",
-  ]);
-
   return [
     "# Esmail Ali — Complete Portfolio Dossier (esmailx.com)",
     "",
@@ -151,8 +141,5 @@ export function buildLlmsFullTxt(): string {
     "",
     ...certLines,
     "",
-    "## Frequently Asked Questions",
-    "",
-    ...faqLines,
   ].join("\n");
 }

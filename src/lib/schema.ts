@@ -3,7 +3,6 @@ import { experiences, profile, projects, skillGroups, text, type Locale, type Pr
 import {
   ALTERNATE_NAMES,
   BRAND_NAME,
-  faqItems,
   HOME_META,
   pagePath,
   projectPagePath,
@@ -213,7 +212,6 @@ export function buildHomeJsonLd(locale: Locale) {
         breadcrumb: { "@id": `${canonicalUrl}#breadcrumb` },
         hasPart: [
           { "@id": `${canonicalUrl}#projects` },
-          { "@id": `${canonicalUrl}#faq` },
         ],
       },
       {
@@ -238,18 +236,6 @@ export function buildHomeJsonLd(locale: Locale) {
           "@type": "ListItem",
           position: index + 1,
           item: buildProjectNode(project, locale, homepage),
-        })),
-      },
-      {
-        "@type": "FAQPage",
-        "@id": `${canonicalUrl}#faq`,
-        mainEntity: faqItems.map((item) => ({
-          "@type": "Question",
-          name: text(item.question, locale),
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: text(item.answer, locale),
-          },
         })),
       },
     ],
